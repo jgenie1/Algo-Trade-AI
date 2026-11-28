@@ -16,8 +16,13 @@ interface CachedCandles {
   expiresAt: number;
 }
 
+interface FetchCandlesResult {
+  candles: Candle[];
+  source: 'binance' | 'yahoo';
+}
+
 const serverCandleCache = new Map<string, CachedCandles>();
-const inFlightServerRequests = new Map<string, Promise<Candle[] | null>>();
+const inFlightServerRequests = new Map<string, Promise<FetchCandlesResult | null>>();
 
 function pruneExpiredCache() {
   const now = Date.now();
@@ -210,140 +215,180 @@ export async function GET(req: NextRequest) {
     );
   }
 
-  // 2. Tier 1: Try Binance REST for Crypto
-  const binanceSymbol = BINANCE_SYMBOL_MAP[clean];
-  if (binanceSymbol) {
-    try {
-      const bInterval = BINANCE_INTERVAL_MAP[timeframe] || '15m';
-      const bRes = await fetch(
-        `https://api.binance.com/api/v3/klines?symbol=${binanceSymbol}&interval=${bInterval}&limit=${limit}`,
-        { cache: 'no-store', signal: AbortSignal.timeout(5000) }
-      );
-      if (bRes.ok) {
-        const raw = await bRes.json();
-        if (Array.isArray(raw) && raw.length > 0) {
-          const candles: Candle[] = raw.map((k: any) => ({
-            time: Math.floor(k[0] / 1000),
-            open: parseFloat(k[1]),
-            high: parseFloat(k[2]),
-            low: parseFloat(k[3]),
-            close: parseFloat(k[4]),
-            volume: parseFloat(k[5] || '0'),
-          }));
-
-          const ttlMs = limit <= 100 ? 15_000 : 300_000;
-          serverCandleCache.set(cacheKey, {
-            candles,
-            source: 'binance',
-            timestamp: now,
-            expiresAt: now + ttlMs,
-          });
-
-          return NextResponse.json({
-            success: true,
-            source: 'binance',
-            pair: clean,
-            timeframe,
-            count: candles.length,
-            candles,
-          });
+  // 2. Check in-flight server-side request deduplication
+  const existingInFlight = inFlightServerRequests.get(cacheKey);
+  if (existingInFlight) {
+    const inFlightResult = await existingInFlight;
+    if (inFlightResult) {
+      return NextResponse.json(
+        {
+          success: true,
+          source: inFlightResult.source,
+          pair: clean,
+          timeframe,
+          count: inFlightResult.candles.length,
+          candles: inFlightResult.candles,
+          isCached: true,
+        },
+        {
+          status: 200,
+          headers: { 'Cache-Control': 'public, s-maxage=15, stale-while-revalidate=45' },
         }
-      }
-    } catch (e) {}
+      );
+    }
+    return NextResponse.json(
+      {
+        success: false,
+        error: `Données de marché historiques réelles indisponibles pour ${clean} (${timeframe})`,
+        pair: clean,
+        timeframe,
+      },
+      { status: 404 }
+    );
   }
 
-  // 3. Tier 2: Try Yahoo Finance Chart API with Multi-Host and Candidate Symbols (Forex, Commodities, Metals, Crypto)
-  const { interval: yInterval, range: yRange, needs4hResample } = resolveYahooRange(timeframe, limit, explicitRange);
-
-  const candidateTickers: string[] = [];
-  if (YAHOO_SYMBOL_MAP[clean]) {
-    candidateTickers.push(YAHOO_SYMBOL_MAP[clean]);
-  }
-  if (clean.length === 6 && !candidateTickers.includes(`${clean}=X`)) {
-    candidateTickers.push(`${clean}=X`);
-  }
-  if (!candidateTickers.includes(clean)) {
-    candidateTickers.push(clean);
-  }
-
-  const hosts = ['https://query1.finance.yahoo.com', 'https://query2.finance.yahoo.com'];
-
-  for (const host of hosts) {
-    for (const ticker of candidateTickers) {
+  // 3. Initiate single upstream fetch promise registered in inFlightServerRequests
+  const fetchPromise = (async (): Promise<FetchCandlesResult | null> => {
+    // Tier 1: Try Binance REST for Crypto
+    const binanceSymbol = BINANCE_SYMBOL_MAP[clean];
+    if (binanceSymbol) {
       try {
-        const yRes = await fetch(
-          `${host}/v8/finance/chart/${encodeURIComponent(ticker)}?interval=${yInterval}&range=${yRange}`,
-          {
-            headers: {
-              'User-Agent': getRandomUserAgent(),
-              Accept: 'application/json',
-            },
-            cache: 'no-store',
-            signal: AbortSignal.timeout(10000),
-          }
+        const bInterval = BINANCE_INTERVAL_MAP[timeframe] || '15m';
+        const bRes = await fetch(
+          `https://api.binance.com/api/v3/klines?symbol=${binanceSymbol}&interval=${bInterval}&limit=${limit}`,
+          { cache: 'no-store', signal: AbortSignal.timeout(5000) }
         );
+        if (bRes.ok) {
+          const raw = await bRes.json();
+          if (Array.isArray(raw) && raw.length > 0) {
+            const candles: Candle[] = raw.map((k: any) => ({
+              time: Math.floor(k[0] / 1000),
+              open: parseFloat(k[1]),
+              high: parseFloat(k[2]),
+              low: parseFloat(k[3]),
+              close: parseFloat(k[4]),
+              volume: parseFloat(k[5] || '0'),
+            }));
 
-        if (yRes.ok) {
-          const yData = await yRes.json();
-          const resultObj = yData?.chart?.result?.[0];
-          const timestamps: number[] = resultObj?.timestamp || [];
-          const quoteObj = resultObj?.indicators?.quote?.[0];
+            const ttlMs = limit <= 100 ? 15_000 : 300_000;
+            serverCandleCache.set(cacheKey, {
+              candles,
+              source: 'binance',
+              timestamp: now,
+              expiresAt: now + ttlMs,
+            });
 
-          if (Array.isArray(timestamps) && quoteObj && Array.isArray(quoteObj.close) && timestamps.length > 0) {
-            let validCandles: Candle[] = [];
-            for (let i = 0; i < timestamps.length; i++) {
-              const c = quoteObj.close[i];
-              if (c !== null && c !== undefined && !isNaN(c) && c > 0) {
-                validCandles.push({
-                  time: timestamps[i],
-                  open: quoteObj.open[i] ?? c,
-                  high: quoteObj.high[i] ?? c,
-                  low: quoteObj.low[i] ?? c,
-                  close: c,
-                  volume: quoteObj.volume?.[i] || 100,
+            return { candles, source: 'binance' };
+          }
+        }
+      } catch (e) {}
+    }
+
+    // Tier 2: Try Yahoo Finance Chart API with Multi-Host and Candidate Symbols (Forex, Commodities, Metals, Crypto)
+    const { interval: yInterval, range: yRange, needs4hResample } = resolveYahooRange(timeframe, limit, explicitRange);
+
+    const candidateTickers: string[] = [];
+    if (YAHOO_SYMBOL_MAP[clean]) {
+      candidateTickers.push(YAHOO_SYMBOL_MAP[clean]);
+    }
+    if (clean.length === 6 && !candidateTickers.includes(`${clean}=X`)) {
+      candidateTickers.push(`${clean}=X`);
+    }
+    if (!candidateTickers.includes(clean)) {
+      candidateTickers.push(clean);
+    }
+
+    const hosts = ['https://query1.finance.yahoo.com', 'https://query2.finance.yahoo.com'];
+
+    for (const host of hosts) {
+      for (const ticker of candidateTickers) {
+        try {
+          const yRes = await fetch(
+            `${host}/v8/finance/chart/${encodeURIComponent(ticker)}?interval=${yInterval}&range=${yRange}`,
+            {
+              headers: {
+                'User-Agent': getRandomUserAgent(),
+                Accept: 'application/json',
+              },
+              cache: 'no-store',
+              signal: AbortSignal.timeout(10000),
+            }
+          );
+
+          if (yRes.ok) {
+            const yData = await yRes.json();
+            const resultObj = yData?.chart?.result?.[0];
+            const timestamps: number[] = resultObj?.timestamp || [];
+            const quoteObj = resultObj?.indicators?.quote?.[0];
+
+            if (Array.isArray(timestamps) && quoteObj && Array.isArray(quoteObj.close) && timestamps.length > 0) {
+              let validCandles: Candle[] = [];
+              for (let i = 0; i < timestamps.length; i++) {
+                const c = quoteObj.close[i];
+                if (c !== null && c !== undefined && !isNaN(c) && c > 0) {
+                  validCandles.push({
+                    time: timestamps[i],
+                    open: quoteObj.open[i] ?? c,
+                    high: quoteObj.high[i] ?? c,
+                    low: quoteObj.low[i] ?? c,
+                    close: c,
+                    volume: quoteObj.volume?.[i] || 100,
+                  });
+                }
+              }
+
+              if (needs4hResample) {
+                validCandles = resample1hTo4h(validCandles);
+              }
+
+              if (validCandles.length > 0) {
+                const sliced = validCandles.slice(-limit);
+                const ttlMs = limit <= 100 ? 20_000 : 300_000;
+                serverCandleCache.set(cacheKey, {
+                  candles: sliced,
+                  source: 'yahoo',
+                  timestamp: now,
+                  expiresAt: now + ttlMs,
                 });
+
+                return { candles: sliced, source: 'yahoo' };
               }
             }
-
-            if (needs4hResample) {
-              validCandles = resample1hTo4h(validCandles);
-            }
-
-            if (validCandles.length > 0) {
-              const sliced = validCandles.slice(-limit);
-              const ttlMs = limit <= 100 ? 20_000 : 300_000;
-              serverCandleCache.set(cacheKey, {
-                candles: sliced,
-                source: 'yahoo',
-                timestamp: now,
-                expiresAt: now + ttlMs,
-              });
-
-              return NextResponse.json({
-                success: true,
-                source: 'yahoo',
-                pair: clean,
-                timeframe,
-                count: sliced.length,
-                candles: sliced,
-              });
-            }
           }
+        } catch (e) {
+          // Try next candidate ticker or host
         }
-      } catch (e) {
-        // Try next candidate ticker or host
       }
     }
-  }
 
-  // 4. Tier 3: Fail-Closed (Zero Synthetic Data)
-  return NextResponse.json(
-    {
-      success: false,
-      error: `Données de marché historiques réelles indisponibles pour ${clean} (${timeframe})`,
-      pair: clean,
-      timeframe,
-    },
-    { status: 404 }
-  );
+    return null;
+  })();
+
+  inFlightServerRequests.set(cacheKey, fetchPromise);
+  try {
+    const result = await fetchPromise;
+    if (result) {
+      return NextResponse.json({
+        success: true,
+        source: result.source,
+        pair: clean,
+        timeframe,
+        count: result.candles.length,
+        candles: result.candles,
+      });
+    }
+
+    // Tier 3: Fail-Closed (Zero Synthetic Data)
+    return NextResponse.json(
+      {
+        success: false,
+        error: `Données de marché historiques réelles indisponibles pour ${clean} (${timeframe})`,
+        pair: clean,
+        timeframe,
+      },
+      { status: 404 }
+    );
+  } finally {
+    inFlightServerRequests.delete(cacheKey);
+  }
 }

@@ -88,8 +88,8 @@ export async function runBacktest(
     return ema;
   };
 
-  const ema50Series = getEMA(closes, Math.min(50, closes.length));
-  const ema200Series = getEMA(closes, Math.min(200, closes.length));
+  const ema50Series = getEMA(closes, 50);
+  const ema200Series = getEMA(closes, 200);
 
   let balance = initialBalance;
   let peakEquity = initialBalance;
@@ -120,13 +120,15 @@ export async function runBacktest(
   const isCrypto = ['BTC', 'ETH', 'SOL', 'BNB', 'XRP', 'ADA', 'DOGE', 'LINK', 'AVAX'].some(c => cleanPair.includes(c));
   const isGold = cleanPair.includes('GOLD') || cleanPair.includes('XAU');
 
-  for (let i = 50; i < candles.length; i++) {
+  // Indicator warm-up period (EMA 200): start at i = 200 when >= 220 bars are available
+  const startIdx = candles.length >= 220 ? 200 : Math.min(50, Math.floor(candles.length / 2));
+  for (let i = startIdx; i < candles.length; i++) {
     const c = candles[i];
     const prevC = candles[i - 1];
     const price = c.close;
     const timeStr = new Date(c.time * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
-    // 1. Check if open position hit SL/TP or exit signal with Multi-Tier Trailing Stop
+    // 1. Check if open position hit SL/TP first, then update Multi-Tier Trailing Stop for subsequent bars
     if (currentPosition) {
       const pos = currentPosition;
       let exitPrice: number | null = null;
@@ -135,17 +137,7 @@ export async function runBacktest(
       const riskDist = Math.abs(pos.entryPrice - (pos.initialSl || pos.sl));
 
       if (pos.type === 'BUY') {
-        pos.highestPrice = Math.max(pos.highestPrice || pos.entryPrice, c.high);
-        const gain = pos.highestPrice - pos.entryPrice;
-
-        // Palier 1 : Break-Even dès 1.2R d'extension
-        const beBuffer = isCrypto ? 1.0015 : 1.0005;
-        if (gain >= riskDist * 1.2 && pos.sl < pos.entryPrice * beBuffer) {
-          pos.sl = pos.entryPrice * beBuffer;
-          pos.trailingTier = 1;
-        }
-
-        // Feature F7: Execution Slippage & Gap Fills on exit
+        // Feature F7: Execution Slippage & Gap Fills on exit (checked against active SL/TP before ratcheting)
         if (c.open < pos.sl) {
           exitPrice = c.open;
           exitReason = 'Stop Loss déclenché (Gap Fill)';
@@ -158,19 +150,19 @@ export async function runBacktest(
         } else if (c.high >= pos.tp) {
           exitPrice = pos.tp;
           exitReason = 'Take Profit atteint';
+        } else {
+          pos.highestPrice = Math.max(pos.highestPrice || pos.entryPrice, c.high);
+          const gain = pos.highestPrice - pos.entryPrice;
+
+          // Palier 1 : Break-Even dès 1.5R (>= 1.2R) + buffer frais
+          const beBuffer = isCrypto ? 1.0015 : 1.0005;
+          if (gain >= riskDist * 1.5 && pos.sl < pos.entryPrice * beBuffer) {
+            pos.sl = pos.entryPrice * beBuffer;
+            pos.trailingTier = 1;
+          }
         }
       } else {
-        pos.lowestPrice = Math.min(pos.lowestPrice || pos.entryPrice, c.low);
-        const gain = pos.entryPrice - pos.lowestPrice;
-
-        // Palier 1 : Break-Even dès 1.2R d'extension
-        const beBufferShort = isCrypto ? 0.9985 : 0.9995;
-        if (gain >= riskDist * 1.2 && pos.sl > pos.entryPrice * beBufferShort) {
-          pos.sl = pos.entryPrice * beBufferShort;
-          pos.trailingTier = 1;
-        }
-
-        // Feature F7: Short execution gap fills on exit
+        // Feature F7: Short execution gap fills on exit (checked against active SL/TP before ratcheting)
         if (c.open > pos.sl) {
           exitPrice = c.open;
           exitReason = 'Stop Loss déclenché (Gap Fill)';
@@ -183,6 +175,16 @@ export async function runBacktest(
         } else if (c.low <= pos.tp) {
           exitPrice = pos.tp;
           exitReason = 'Take Profit atteint';
+        } else {
+          pos.lowestPrice = Math.min(pos.lowestPrice || pos.entryPrice, c.low);
+          const gain = pos.entryPrice - pos.lowestPrice;
+
+          // Palier 1 : Break-Even dès 1.5R (>= 1.2R) + buffer frais
+          const beBufferShort = isCrypto ? 0.9985 : 0.9995;
+          if (gain >= riskDist * 1.5 && pos.sl > pos.entryPrice * beBufferShort) {
+            pos.sl = pos.entryPrice * beBufferShort;
+            pos.trailingTier = 1;
+          }
         }
       }
 

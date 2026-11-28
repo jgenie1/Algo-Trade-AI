@@ -295,8 +295,8 @@ export function evaluateStrategySignal(
     default: {
       // High-conviction multi-indicator confluence with multi-timeframe EMA alignment
       const macdHist = indicators.macd?.histogram?.[indicators.macd.histogram.length - 1] ?? 0;
-      const isBullAlignment = currentPrice >= currentEma && currentEma >= ema50 && currentPrice >= ema200 && notOverextendedLong;
-      const isBearAlignment = currentPrice <= currentEma && currentEma <= ema50 && currentPrice <= ema200 && notOverextendedShort;
+      const isBullAlignment = currentPrice >= currentEma && currentEma >= ema50 && ema50 >= ema200 && currentPrice >= ema200 && notOverextendedLong;
+      const isBearAlignment = currentPrice <= currentEma && currentEma <= ema50 && ema50 <= ema200 && currentPrice <= ema200 && notOverextendedShort;
 
       if (isBullAlignment && currentRsi >= 46 && currentRsi <= 64 && macdHist >= -0.0001) {
         rawSignal = 'BUY';
@@ -342,7 +342,12 @@ export function evaluateStrategySignal(
   for (let i = Math.max(0, candles.length - 20); i < candles.length; i++) {
     avgVolume += candles[i].volume;
   }
-  avgVolume = avgVolume / 20;
+  avgVolume = avgVolume / Math.min(20, candles.length);
+  if (rawSignal !== 'NEUTRAL' && avgVolume > 0 && currentCandle.volume > 0 && currentCandle.volume < avgVolume * 0.8) {
+    rawSignal = 'NEUTRAL';
+    conviction = Math.min(conviction, 0.35);
+    reason = `Low volume confirmation (${currentCandle.volume.toFixed(0)} < 80% of 20-bar avg)`;
+  }
 
   // --- F12 ASYMMETRIC RISK/REWARD CALIBRATION (R:R >= 2.0) ---
   const targetRR = 2.10; // Strictly >= 2.0 institutional R:R

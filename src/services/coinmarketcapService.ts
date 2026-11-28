@@ -47,8 +47,9 @@ export async function fetchCoinMarketCapQuotes(
 ): Promise<Record<string, CoinMarketCapQuote> | null> {
   const now = Date.now();
 
-  // Return fresh client cache if requested within last 10 seconds
-  if (lastCachedQuotes && (now - lastFetchTime) < CLIENT_CACHE_TTL) {
+  // Return fresh client cache if requested within last 10 seconds and all requested symbols are present
+  const allPresent = symbols.length > 0 && symbols.every(sym => lastCachedQuotes && lastCachedQuotes[sym.toUpperCase()]);
+  if (allPresent && (now - lastFetchTime) < CLIENT_CACHE_TTL) {
     return lastCachedQuotes;
   }
 
@@ -80,9 +81,9 @@ export async function fetchCoinMarketCapQuotes(
             }
           }
         }
-        lastCachedQuotes = quotes;
+        lastCachedQuotes = { ...(lastCachedQuotes || {}), ...quotes };
         lastFetchTime = Date.now();
-        return quotes;
+        return lastCachedQuotes;
       }
       return lastCachedQuotes;
     } catch (err) {
@@ -95,8 +96,3 @@ export async function fetchCoinMarketCapQuotes(
   return inFlightRequest;
 }
 
-export async function getLiveCryptoPrice(symbol: string): Promise<number | null> {
-  const quotes = await fetchCoinMarketCapQuotes([symbol]);
-  if (!quotes || !quotes[symbol.toUpperCase()]) return null;
-  return quotes[symbol.toUpperCase()]?.quote?.USD?.price || null;
-}

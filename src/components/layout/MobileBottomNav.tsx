@@ -3,9 +3,9 @@
 import { useAppState } from '@/context/AppContext';
 import { cn } from '@/lib/utils';
 import {
-  Bot,
+  BarChart3,
   Home,
-  Wallet,
+  LineChart,
   Zap
 } from 'lucide-react';
 import Link from 'next/link';
@@ -16,13 +16,12 @@ import MobileQuickActionSheet from './MobileQuickActionSheet';
 export default function MobileBottomNav() {
   const pathname = usePathname();
   const [isMounted, setIsMounted] = React.useState(false);
-  const { reserveVault, reserveVaultSol, tradingMode, activePositions, bots } = useAppState();
+  const { tradingMode, activePositions, bots } = useAppState();
 
   React.useEffect(() => {
     setIsMounted(true);
   }, []);
 
-  const vaultAmt = tradingMode === 'REAL' ? (Number(reserveVaultSol) || 0) : (Number(reserveVault) || 0);
   const activePositionsCount = (Array.isArray(activePositions) ? activePositions : []).filter(p => p && (p.mode || 'DEMO') === tradingMode).length;
   const activeBotsCount = (Array.isArray(bots) ? bots : []).filter(b => b && b.status === 'RUNNING').length;
 
@@ -32,12 +31,12 @@ export default function MobileBottomNav() {
   ];
 
   const rightNavItems = [
-    { href: '/strategies', label: 'Bots', icon: Bot, badge: activeBotsCount > 0 ? activeBotsCount.toString() : undefined },
-    { href: '/deposit', label: 'Dépôt', icon: Wallet, badge: vaultAmt > 0 ? (tradingMode === 'REAL' ? 'SOL' : '$') : undefined },
+    { href: '/analysis', label: 'Analyse IA', icon: LineChart },
+    { href: '/analytics', label: 'Stats', icon: BarChart3, badge: activeBotsCount > 0 ? activeBotsCount.toString() : undefined },
   ];
 
   return (
-    <div 
+    <div
       suppressHydrationWarning
       className="fixed bottom-0 left-0 right-0 z-50 md:hidden bg-[#0a0614]/90 backdrop-blur-2xl border-t border-white/10 px-2 py-1.5 pb-[calc(0.5rem+env(safe-area-inset-bottom))] shadow-[0_-10px_35px_rgba(0,0,0,0.9)]"
     >
@@ -51,8 +50,8 @@ export default function MobileBottomNav() {
               href={item.href}
               className={cn(
                 "flex flex-col items-center justify-center gap-1 text-[10px] font-headline font-bold transition-all duration-200 py-1.5 px-3 rounded-2xl active:scale-90 select-none",
-                isActive 
-                  ? "text-[#c2ff0c] bg-white/[0.06] shadow-[inset_0_0_12px_rgba(194,255,12,0.1)] border border-[#c2ff0c]/20" 
+                isActive
+                  ? "text-[#c2ff0c] bg-white/[0.06] shadow-[inset_0_0_12px_rgba(194,255,12,0.1)] border border-[#c2ff0c]/20"
                   : "text-slate-400 hover:text-white hover:bg-white/[0.03]"
               )}
             >
@@ -69,7 +68,6 @@ export default function MobileBottomNav() {
           );
         })}
 
-        {/* Bouton d'Action Flottant Central (Quick Action Sheet) */}
         <div className="relative flex items-center justify-center -top-3">
           <MobileQuickActionSheet />
         </div>
@@ -83,8 +81,8 @@ export default function MobileBottomNav() {
               href={item.href}
               className={cn(
                 "flex flex-col items-center justify-center gap-1 text-[10px] font-headline font-bold transition-all duration-200 py-1.5 px-3 rounded-2xl active:scale-90 select-none",
-                isActive 
-                  ? "text-[#c2ff0c] bg-white/[0.06] shadow-[inset_0_0_12px_rgba(194,255,12,0.1)] border border-[#c2ff0c]/20" 
+                isActive
+                  ? "text-[#c2ff0c] bg-white/[0.06] shadow-[inset_0_0_12px_rgba(194,255,12,0.1)] border border-[#c2ff0c]/20"
                   : "text-slate-400 hover:text-white hover:bg-white/[0.03]"
               )}
             >

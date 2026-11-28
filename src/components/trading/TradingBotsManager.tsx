@@ -4,14 +4,6 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card,CardContent,CardHeader,CardTitle } from '@/components/ui/card';
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle
-} from '@/components/ui/dialog';
-import { Input } from '@/components/ui/input';
-import {
   Select,
   SelectContent,
   SelectItem,
@@ -19,45 +11,18 @@ import {
   SelectValue
 } from '@/components/ui/select';
 import { useAppState } from '@/context/AppContext';
-import { decryptSensitiveData,encryptSensitiveData } from '@/lib/cryptoStorage';
 import { saveBotLearnings } from '@/lib/firebase';
-import { cn,formatSmartCrypto,formatSmartNumber,formatSmartPnl,formatSolToUsdAndHtg,isRealOnChainPosition } from '@/lib/utils';
+import { cn,formatSmartPnl,isRealOnChainPosition } from '@/lib/utils';
 import {
-  closeEmptyTokenAccountsAndRefundRent,
-  disperseSolToSubWallets,
-  getMultipleSolanaBalances,
-  rebalanceFleetSubWallets,
-  reclaimAllSubWalletsToMaster
-} from '@/services/pumpFunService';
-import type { BotInstance,SubWallet } from '@/types';
-import { getExplorerAddressUrl,getExplorerTxUrl } from '@/utils/explorerLinks';
-import {
-  Activity,
-  AlertTriangle,
   Bot,
-  Check,
-  CheckCircle2,
-  Copy,
-  Download,
-  ExternalLink,
-  Eye,
-  EyeOff,
   FileSpreadsheet,
   History,
-  Layers,
-  Lock,
   PauseCircle,
   Play,
   PlayCircle,
-  RefreshCw,
   RotateCcw,
-  Scale,
-  Send,
-  Sparkles,
   Square,
-  Trash2,
-  Wallet,
-  Zap
+  Trash2
 } from 'lucide-react';
 import React,{ useState } from 'react';
 
@@ -87,332 +52,34 @@ const currencyPairs = [
 ];
 
 interface TradingBotsManagerProps {
-  solanaBalance: number | null;
-  setSolanaBalance: React.Dispatch<React.SetStateAction<number | null>>;
-  isSolanaWalletActive: boolean;
   addBotLog: (botId: string, botName: string, message: string, type: 'info' | 'trade' | 'error') => void;
   handleToggleBot: (botId: string) => void;
   handleDeleteBot: (botId: string) => void;
   livePrices: { [key: string]: number };
-  subWallets?: SubWallet[];
-  handleDisperseSOL?: () => Promise<void>;
-  isDispersing?: boolean;
 }
 
 export default function TradingBotsManager({
-  solanaBalance,
-  setSolanaBalance,
-  isSolanaWalletActive,
   addBotLog,
   handleToggleBot,
   handleDeleteBot,
-  livePrices,
-  subWallets: propSubWallets,
-  handleDisperseSOL,
-  isDispersing = false
 }: TradingBotsManagerProps) {
   const { 
     tradingMode, 
     balance, 
-    reserveVault,
-    setReserveVault,
-    reserveVaultSol,
-    setReserveVaultSol,
     bots, 
     setBots, 
     botLogs, 
     botLearnings, 
     setBotLearnings, 
-    activePositions,
     closedPositions, 
     resetDemoData,
     isLoading 
   } = useAppState();
 
   const isReal = tradingMode === 'REAL';
-  const rawBalance = isReal ? (solanaBalance || 0) : balance;
-  const currentReserveVault = isReal ? (Number(reserveVaultSol) || 0) : (Number(reserveVault) || 0);
-  const allocatableBalance = Math.max(0, rawBalance - currentReserveVault);
+  const allocatableBalance = Math.max(0, balance);
 
-  // Local sub-wallets fallback
-  const [localSubWallets, setLocalSubWallets] = useState<SubWallet[]>([]);
-  React.useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const loadSubs = async () => {
-        try {
-          const stored = localStorage.getItem('trade_sub_wallets');
-          if (stored) {
-            const decrypted = await decryptSensitiveData(stored);
-            setLocalSubWallets(JSON.parse(decrypted));
-          }
-        } catch {}
-      };
-      loadSubs();
-    }
-  }, []);
-
-  const effectiveSubWallets: SubWallet[] = (propSubWallets && propSubWallets.length > 0) ? propSubWallets : localSubWallets;
-  const totalSubWalletBalance = effectiveSubWallets.reduce((acc: number, w: SubWallet) => acc + (w.balance || 0), 0);
-
-  // Disperse Modal States
-  const [isDisperseModalOpen, setIsDisperseModalOpen] = useState<boolean>(false);
-  const [customDisperseAmount, setCustomDisperseAmount] = useState<number>(0.02);
-  const [isLocalDispersing, setIsLocalDispersing] = useState<boolean>(false);
-  const [localDisperseError, setLocalDisperseError] = useState<string>('');
-  const [localDisperseTx, setLocalDisperseTx] = useState<string>('');
-  const [copiedSubIndex, setCopiedSubIndex] = useState<number | null>(null);
-
-  const handleCopySubAddress = (addr: string, idx: number) => {
-    if (typeof navigator !== 'undefined' && navigator.clipboard) {
-      navigator.clipboard.writeText(addr);
-      setCopiedSubIndex(idx);
-      setTimeout(() => setCopiedSubIndex(null), 2000);
-    }
-  };
-
-  const saveSubWalletsEncrypted = async (updated: SubWallet[]) => {
-    try {
-      const enc = await encryptSensitiveData(JSON.stringify(updated));
-      localStorage.setItem('trade_sub_wallets', enc);
-      setLocalSubWallets(updated);
-    } catch {
-      localStorage.setItem('trade_sub_wallets', JSON.stringify(updated));
-      setLocalSubWallets(updated);
-    }
-  };
-
-  const handleFundDemoFleet = async (solAmount = 0.5) => {
-    const updated: SubWallet[] = effectiveSubWallets.map((w: SubWallet) => ({
-      ...w,
-      balance: solAmount
-    }));
-    await saveSubWalletsEncrypted(updated);
-    addBotLog('system', 'System', `[FLOTTE DÉMO ACTIVÉE] 5 Sous-Wallets virtuels approvisionnés avec ${solAmount} SOL chacun pour tester les robots sans risque !`, 'trade');
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new Event('web3_wallet_updated'));
-      window.dispatchEvent(new Event('storage'));
-    }
-  };
-
-  const [isRefreshingBalances, setIsRefreshingBalances] = useState<boolean>(false);
-
-  const handleRefreshOnChainBalances = async () => {
-    if (effectiveSubWallets.length === 0) return;
-    setIsRefreshingBalances(true);
-    try {
-      const pubKeys = effectiveSubWallets.map((w: SubWallet) => w.publicKey);
-      const res = await getMultipleSolanaBalances(pubKeys);
-      if (res && res.success && res.balances) {
-        const updated: SubWallet[] = effectiveSubWallets.map((w: SubWallet) => ({
-          ...w,
-          balance: res.balances![w.publicKey] ?? w.balance ?? 0
-        }));
-        await saveSubWalletsEncrypted(updated);
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new Event('web3_wallet_updated'));
-          window.dispatchEvent(new Event('storage'));
-        }
-      }
-    } catch (e) {
-      console.warn("Could not refresh balances:", e);
-    } finally {
-      setIsRefreshingBalances(false);
-    }
-  };
-
-  const handleExecuteRealDisperse = async () => {
-    if (effectiveSubWallets.length === 0) return;
-    setIsLocalDispersing(true);
-    setLocalDisperseError('');
-    setLocalDisperseTx('');
-
-    try {
-      const pubKeys = effectiveSubWallets.map((w: SubWallet) => w.publicKey);
-      const res = await disperseSolToSubWallets({
-        subWalletPubKeys: pubKeys,
-        amountPerWallet: customDisperseAmount
-      });
-
-      if (res && res.success && res.txHash) {
-        setLocalDisperseTx(res.txHash);
-        const updated: SubWallet[] = effectiveSubWallets.map((w: SubWallet) => ({
-          ...w,
-          balance: res.balances ? (res.balances[w.publicKey] ?? (w.balance || 0) + customDisperseAmount) : ((w.balance || 0) + customDisperseAmount)
-        }));
-        await saveSubWalletsEncrypted(updated);
-        addBotLog('system', 'System', `[DISPERSE SOL CONFIRMÉ] ${customDisperseAmount} SOL distribué avec succès vers les 5 sous-portefeuilles ! Tx: ${res.txHash.slice(0, 12)}...`, 'trade');
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new Event('web3_wallet_updated'));
-          window.dispatchEvent(new Event('storage'));
-        }
-      } else {
-        setLocalDisperseError(res.error || 'Erreur lors de la distribution on-chain.');
-      }
-    } catch (err: any) {
-      setLocalDisperseError(err.message || 'Erreur de distribution');
-    } finally {
-      setIsLocalDispersing(false);
-    }
-  };
-
-  const [isLocalReclaiming, setIsLocalReclaiming] = useState<boolean>(false);
-  const [reclaimSuccessMsg, setReclaimSuccessMsg] = useState<string>('');
-  const [reclaimErrorMsg, setReclaimErrorMsg] = useState<string>('');
-
-  const getConnectedSolanaAddress = (): string => {
-    if (typeof window === 'undefined') return '';
-    const phantom = (window as any)?.phantom?.solana || (window as any)?.solana;
-    if (phantom?.publicKey) return phantom.publicKey.toBase58();
-    return localStorage.getItem('settings_solana_address') || localStorage.getItem('solana_connected_address') || '';
-  };
-
-  const handleReclaimAllSubWallets = async () => {
-    const destAddr = getConnectedSolanaAddress();
-    if (!destAddr) {
-      alert("Veuillez d'abord connecter votre portefeuille Phantom.");
-      return;
-    }
-    setIsLocalReclaiming(true);
-    setReclaimSuccessMsg('');
-    setReclaimErrorMsg('');
-
-    try {
-      const res = await reclaimAllSubWalletsToMaster({ destinationPubKey: destAddr });
-      if (res.success && res.totalReclaimed > 0) {
-        setReclaimSuccessMsg(`✅ ${res.totalReclaimed.toFixed(4)} SOL rapatriés avec succès vers votre Phantom !`);
-        addBotLog('system', 'System', `[RAPATRIEMENT SOL CONFIRMÉ] ${res.totalReclaimed.toFixed(4)} SOL récupérés et renvoyés vers le Master Wallet (${destAddr.slice(0, 8)}...) !`, 'trade');
-        await handleRefreshOnChainBalances();
-      } else {
-        const errMsg = res.errors && res.errors.length > 0 ? res.errors.join(' | ') : "Aucun SOL à rapatrier (les sous-wallets ont moins de 0.00001 SOL).";
-        setReclaimErrorMsg(errMsg);
-      }
-    } catch (err: any) {
-      setReclaimErrorMsg(err.message || 'Erreur lors du rapatriement');
-    } finally {
-      setIsLocalReclaiming(false);
-    }
-  };
-
-  const handleReclaimSingleSubWallet = async (subWallet: SubWallet) => {
-    const destAddr = getConnectedSolanaAddress();
-    if (!destAddr) {
-      alert("Veuillez connecter votre portefeuille Phantom.");
-      return;
-    }
-    if (!subWallet.privateKey) {
-      alert("Clé privée du sous-wallet introuvable.");
-      return;
-    }
-
-    setIsLocalReclaiming(true);
-    setReclaimSuccessMsg('');
-    setReclaimErrorMsg('');
-
-    try {
-      const { Keypair, SystemProgram, Transaction, PublicKey } = await import('@solana/web3.js');
-      const { default: bs58 } = await import('bs58');
-      const { getWorkingConnection } = await import('@/services/pumpFunService');
-      const connection = await getWorkingConnection();
-
-      const kp = Keypair.fromSecretKey(bs58.decode(subWallet.privateKey));
-      const bal = await connection.getBalance(kp.publicKey, 'confirmed');
-      const fee = 5000;
-      const sendAmount = bal - fee;
-
-      if (sendAmount <= 10000) {
-        alert("Ce sous-wallet n'a pas assez de SOL à rapatrier (solde trop faible).");
-        return;
-      }
-
-      const tx = new Transaction().add(
-        SystemProgram.transfer({
-          fromPubkey: kp.publicKey,
-          toPubkey: new PublicKey(destAddr),
-          lamports: sendAmount
-        })
-      );
-      tx.feePayer = kp.publicKey;
-      const { blockhash } = await connection.getLatestBlockhash('confirmed');
-      tx.recentBlockhash = blockhash;
-      tx.sign(kp);
-
-      const sig = await connection.sendRawTransaction(tx.serialize(), { skipPreflight: false });
-      await connection.confirmTransaction(sig, 'confirmed');
-
-      const solReclaimed = sendAmount / 1e9;
-      setReclaimSuccessMsg(`✅ ${solReclaimed.toFixed(4)} SOL rapatriés depuis Sous-Wallet vers Phantom ! (Tx: ${sig.slice(0, 10)}...)`);
-      addBotLog('system', 'System', `[RAPATRIEMENT SOL] ${solReclaimed.toFixed(4)} SOL récupérés du Sous-Wallet (${kp.publicKey.toBase58().slice(0, 8)}...) !`, 'trade');
-      await handleRefreshOnChainBalances();
-    } catch (err: any) {
-      setReclaimErrorMsg(err.message || 'Erreur de rapatriement');
-    } finally {
-      setIsLocalReclaiming(false);
-    }
-  };
-
-  const [activeSubWalletTab, setActiveSubWalletTab] = useState<number>(1);
-  const [revealedKeyIndex, setRevealedKeyIndex] = useState<number | null>(null);
-  const [fundAmountInput, setFundAmountInput] = useState<{ [key: number]: number }>({
-    1: 0.02, 2: 0.02, 3: 0.02, 4: 0.02, 5: 0.02
-  });
-  const [isFundingSpecific, setIsFundingSpecific] = useState<boolean>(false);
-
-  const handleFundSpecificSubWallet = async (subNum: number, amount: number) => {
-    const subIdx = subNum - 1;
-    const targetSub = effectiveSubWallets[subIdx];
-    if (!targetSub || !targetSub.publicKey) {
-      alert("Sous-portefeuille introuvable.");
-      return;
-    }
-
-    if (tradingMode === 'DEMO') {
-      const updated = effectiveSubWallets.map((w, i) => i === subIdx ? ({
-        ...w,
-        balance: (w.balance || 0) + amount
-      }) : w);
-      await saveSubWalletsEncrypted(updated);
-      addBotLog('system', 'System', `[DÉMO] ${amount} SOL alloué au Sous-Wallet #${subNum} !`, 'trade');
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new Event('web3_wallet_updated'));
-        window.dispatchEvent(new Event('storage'));
-      }
-      return;
-    }
-
-    if (solanaBalance !== null && solanaBalance < amount + 0.001) {
-      alert(`Solde insuffisant dans votre portefeuille principal (${solanaBalance.toFixed(3)} SOL). Requis: ${amount.toFixed(3)} SOL.`);
-      return;
-    }
-
-    setIsFundingSpecific(true);
-    try {
-      const res = await disperseSolToSubWallets({
-        subWalletPubKeys: [targetSub.publicKey],
-        amountPerWallet: amount
-      });
-
-      if (res && res.success && res.txHash) {
-        const updated = effectiveSubWallets.map((w, i) => i === subIdx ? ({
-          ...w,
-          balance: res.balances ? (res.balances[w.publicKey] ?? (w.balance || 0) + amount) : ((w.balance || 0) + amount)
-        }) : w);
-        await saveSubWalletsEncrypted(updated);
-        addBotLog('system', 'System', `[TRANSFERT SOL RÉUSSI] ${amount} SOL transféré vers le Sous-Wallet #${subNum} ! Tx: ${res.txHash.slice(0, 12)}...`, 'trade');
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new Event('web3_wallet_updated'));
-          window.dispatchEvent(new Event('storage'));
-        }
-      } else {
-        alert(res.error || "Erreur lors du transfert vers le sous-portefeuille.");
-      }
-    } catch (err: any) {
-      alert(err.message || "Erreur de transfert.");
-    } finally {
-      setIsFundingSpecific(false);
-    }
-  };
-
-  // Section 2: Contrôles Globaux de la Flotte de Robots
+  // Contrôles Globaux des Robots
   const handleStartAllBots = () => {
     if (bots.length === 0) return;
     const isReal = tradingMode === 'REAL';
@@ -465,66 +132,7 @@ export default function TradingBotsManager({
     }
   };
 
-  // Section 3: Rééquilibrage & Récupération des Loyers On-Chain
-  const [isRebalancing, setIsRebalancing] = useState<boolean>(false);
-  const [isRefundingRent, setIsRefundingRent] = useState<boolean>(false);
-
-  const handleRebalanceFleet = async () => {
-    if (tradingMode === 'DEMO') {
-      const total = effectiveSubWallets.reduce((acc, w) => acc + (w.balance || 0), 0);
-      const avg = total / 5;
-      const updated = effectiveSubWallets.map(w => ({ ...w, balance: avg }));
-      await saveSubWalletsEncrypted(updated);
-      setReclaimSuccessMsg(`⚖️ Flotte Démo rééquilibrée : ${avg.toFixed(3)} SOL par sous-portefeuille.`);
-      addBotLog('system', 'System', `[RÉÉQUILIBRAGE DÉMO] 5 sous-portefeuilles rééquilibrés à ${avg.toFixed(3)} SOL chacun.`, 'trade');
-      return;
-    }
-
-    setIsRebalancing(true);
-    setReclaimSuccessMsg('');
-    setReclaimErrorMsg('');
-    try {
-      const res = await rebalanceFleetSubWallets();
-      if (res.success) {
-        setReclaimSuccessMsg(`⚖️ Flotte rééquilibrée avec succès (${res.averageSol.toFixed(4)} SOL moyen, ${res.transfersCount} transferts) !`);
-        addBotLog('system', 'System', `[RÉÉQUILIBRAGE SOL] Flotte rééquilibrée (${res.averageSol.toFixed(4)} SOL moyen) !`, 'trade');
-        await handleRefreshOnChainBalances();
-      } else {
-        setReclaimErrorMsg(res.error || "Impossible de rééquilibrer (soldes trop faibles ou équilibrés).");
-      }
-    } catch (err: any) {
-      setReclaimErrorMsg(err.message || "Erreur de rééquilibrage");
-    } finally {
-      setIsRebalancing(false);
-    }
-  };
-
-  const handleRefundRent = async () => {
-    const destAddr = getConnectedSolanaAddress();
-    if (!destAddr) {
-      alert("Veuillez connecter votre portefeuille Phantom.");
-      return;
-    }
-    setIsRefundingRent(true);
-    setReclaimSuccessMsg('');
-    setReclaimErrorMsg('');
-    try {
-      const res = await closeEmptyTokenAccountsAndRefundRent({ destinationMasterPubKey: destAddr });
-      if (res.success && res.closedAccountsCount > 0) {
-        setReclaimSuccessMsg(`🧹 ${res.closedAccountsCount} comptes vides fermés ! +${res.refundedSol.toFixed(4)} SOL de loyer récupérés vers votre Phantom.`);
-        addBotLog('system', 'System', `[LOYER SOL RÉCUPÉRÉ] ${res.closedAccountsCount} comptes fermés, +${res.refundedSol.toFixed(4)} SOL restitués !`, 'trade');
-      } else {
-        setReclaimSuccessMsg(`🧹 Aucun compte de jeton vide à fermer (loyers déjà optimisés).`);
-      }
-    } catch (err: any) {
-      setReclaimErrorMsg(err.message || "Erreur récupération loyers");
-    } finally {
-      setIsRefundingRent(false);
-    }
-  };
-
-  // Section 4: Export CSV & Sécurisation des Gains dans le Coffre-Fort
-
+  // Export CSV
   const handleExportCsv = () => {
     const rows = [
       ['Date/Heure', 'Paire', 'Type', 'Prix Entree', 'Prix Sortie', 'Levier', 'Profit/Perte', 'Devise']
@@ -553,83 +161,6 @@ export default function TradingBotsManager({
     document.body.removeChild(link);
   };
 
-  const handleSweepProfitsToVault = () => {
-    const totalBotProfit = bots.reduce((acc, b) => acc + Math.max(0, b.netProfit || 0), 0);
-    if (totalBotProfit <= 0) {
-      alert("Aucun profit positif cumulé à sécuriser dans le coffre-fort pour le moment.");
-      return;
-    }
-
-    if (isReal) {
-      setReserveVaultSol(prev => (Number(prev) || 0) + totalBotProfit);
-      addBotLog('system', 'System', `🔒 +${totalBotProfit.toFixed(4)} SOL de profits sécurisés dans le Coffre-Fort anti-liquidation !`, 'trade');
-      alert(`🔒 +${totalBotProfit.toFixed(4)} SOL de gains verrouillés dans le Coffre-Fort !`);
-    } else {
-      setReserveVault(prev => (Number(prev) || 0) + totalBotProfit);
-      addBotLog('system', 'System', `🔒 +${totalBotProfit.toFixed(2)} $ de profits sécurisés dans le Coffre-Fort virtuel !`, 'trade');
-      alert(`🔒 +${totalBotProfit.toFixed(2)} $ de gains verrouillés dans le Coffre-Fort !`);
-    }
-  };
-
-  const [fundingBotId, setFundingBotId] = useState<string | null>(null);
-
-  const handleFundBotSubWallet = async (bot: BotInstance) => {
-    const subIdx = (bot.subWallet || 1) - 1;
-    const targetSub = effectiveSubWallets[subIdx];
-    if (!targetSub || !targetSub.publicKey) {
-      alert("Sous-portefeuille introuvable.");
-      return;
-    }
-    const amountToTransfer = typeof bot.capital === 'number' && bot.capital > 0 ? bot.capital : 0.05;
-
-    if (solanaBalance !== null && solanaBalance < amountToTransfer + 0.001) {
-      alert(`Solde insuffisant dans votre portefeuille principal (${solanaBalance.toFixed(3)} SOL). Requis: ${amountToTransfer.toFixed(3)} SOL.`);
-      return;
-    }
-
-    setFundingBotId(bot.id);
-    try {
-      const res = await disperseSolToSubWallets({
-        subWalletPubKeys: [targetSub.publicKey],
-        amountPerWallet: amountToTransfer
-      });
-
-      if (res && res.success && res.txHash) {
-        const updated = effectiveSubWallets.map((w, i) => i === subIdx ? ({
-          ...w,
-          balance: res.balances ? (res.balances[w.publicKey] ?? (w.balance || 0) + amountToTransfer) : ((w.balance || 0) + amountToTransfer)
-        }) : w);
-        await saveSubWalletsEncrypted(updated);
-        addBotLog(bot.id, bot.strategy, `[TRANSFERT SOL RÉUSSI] ${amountToTransfer} SOL alloué et transféré vers le Sous-Wallet #${bot.subWallet || 1} ! Tx: ${res.txHash.slice(0, 12)}...`, 'trade');
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new Event('web3_wallet_updated'));
-          window.dispatchEvent(new Event('storage'));
-        }
-      } else {
-        alert(res.error || "Erreur lors du transfert vers le sous-portefeuille.");
-      }
-    } catch (err: any) {
-      alert(err.message || "Erreur de transfert.");
-    } finally {
-      setFundingBotId(null);
-    }
-  };
-
-  const handleFundBotSubWalletDemo = async (bot: BotInstance) => {
-    const subIdx = (bot.subWallet || 1) - 1;
-    const amountToTransfer = typeof bot.capital === 'number' && bot.capital > 0 ? (bot.capital > 50 ? 0.5 : bot.capital) : 0.5;
-    const updated = effectiveSubWallets.map((w, i) => i === subIdx ? ({
-      ...w,
-      balance: (w.balance || 0) + amountToTransfer
-    }) : w);
-    await saveSubWalletsEncrypted(updated);
-    addBotLog(bot.id, bot.strategy, `[FLOTTE DÉMO] ${amountToTransfer} SOL virtuel alloué au Sous-Wallet #${bot.subWallet || 1} !`, 'trade');
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new Event('web3_wallet_updated'));
-      window.dispatchEvent(new Event('storage'));
-    }
-  };
-
   // New Bot Form State
   const [botPair, setBotPair] = useState<string>('ALL');
   const [botStrategy, setBotStrategy] = useState<
@@ -639,93 +170,30 @@ export default function TradingBotsManager({
     | 'SuperTrend Momentum'
     | 'VWAP Breakout'
     | 'AI Autopilot (Machine à Cash)'
-    | 'Pump.fun Sniper Bot'
     | 'MT5 Smart Money (SMC) & Order Block Sniper'
     | 'MT5 Triple Confluence Pro (Multi-Timeframe)'
     | 'MT5 London/NY Session Liquidity Breakout'
   >('AI Autopilot (Machine à Cash)');
   const [botTimeframe] = useState<string>('15');
-  const [botCapital, setBotCapital] = useState<number>(() => isReal ? 0.5 : 1000);
-  const [botCapitalInput, setBotCapitalInput] = useState<string>(() => isReal ? '0.5' : '1000');
-  const [editingBotId, setEditingBotId] = useState<string | null>(null);
-  const [editingBotCapitalInput, setEditingBotCapitalInput] = useState<string>('');
-  const prevTradingModeRef = React.useRef(tradingMode);
-  const [botSubWallet, setBotSubWallet] = useState<number>(1);
   const [botRiskProfile] = useState<'CONSERVATIVE' | 'MODERATE' | 'AGGRESSIVE'>('MODERATE');
-  const [pumpSniperMode] = useState<'PRECOCE' | 'MOMENTUM' | 'RAYDIUM'>('PRECOCE');
-  const [priorityFee] = useState<number>(0.005);
   const [botCustomRules, setBotCustomRules] = useState<string>('');
-
-  React.useEffect(() => {
-    if (prevTradingModeRef.current !== tradingMode) {
-      prevTradingModeRef.current = tradingMode;
-      const defaultForMode = tradingMode === 'REAL' ? 0.5 : 1000;
-      setBotCapital(defaultForMode);
-      setBotCapitalInput(String(defaultForMode));
-      setEditingBotId(null);
-    }
-  }, [tradingMode]);
-
-  const handleSetCapitalValue = (val: number) => {
-    const clean = tradingMode === 'REAL' ? parseFloat(val.toFixed(4)) : parseFloat(val.toFixed(2));
-    setBotCapital(clean);
-    setBotCapitalInput(String(clean));
-  };
-
-  const handleApplyCapitalToAllBots = () => {
-    if (botCapital <= 0) {
-      alert("Veuillez entrer un capital supérieur à 0.");
-      return;
-    }
-    setBots(prev => (Array.isArray(prev) ? prev : []).map(b => {
-      if (!b) return b;
-      const isBotReal = b.mode === 'REAL';
-      if ((isBotReal ? 'REAL' : 'DEMO') !== tradingMode) return b;
-      return { ...b, capital: botCapital };
-    }));
-    addBotLog('system', 'System', `💰 Capital Allocateur mis à jour à ${botCapital} ${tradingMode === 'REAL' ? 'SOL' : '$'} sur tous vos robots ${tradingMode === 'REAL' ? 'Réels' : 'Démo'}.`, 'info');
-  };
-
-  const handleSaveSingleBotCapital = (botId: string) => {
-    const parsed = parseFloat(editingBotCapitalInput);
-    if (isNaN(parsed) || parsed <= 0) {
-      alert("Le capital du robot doit être supérieur à 0.");
-      return;
-    }
-    const clean = tradingMode === 'REAL' ? parseFloat(parsed.toFixed(4)) : parseFloat(parsed.toFixed(2));
-    setBots(prev => (Array.isArray(prev) ? prev : []).map(b => b && b.id === botId ? { ...b, capital: clean } : b));
-    addBotLog(botId, 'Capital Allocateur', `💰 Capital du robot modifié à ${clean} ${tradingMode === 'REAL' ? 'SOL' : '$'}.`, 'info');
-    setEditingBotId(null);
-  };
 
   const handleStartBot = (e: React.FormEvent) => {
     e.preventDefault();
-    if (botCapital <= 0) {
-      alert("Le capital du bot doit être supérieur à 0.");
+    const minReq = 1;
+
+    if (allocatableBalance < minReq) {
+      alert(`Capital disponible insuffisant ($${allocatableBalance.toFixed(2)}).`);
       return;
     }
 
-    if (tradingMode === 'REAL') {
-      if (solanaBalance === null || botCapital > allocatableBalance) {
-        alert(`Solde SOL allocable insuffisant. Requis: ${botCapital} SOL, Capital allocable (hors Coffre-Fort SOL): ${allocatableBalance.toFixed(3)} SOL (Coffre-Fort protégé: ${currentReserveVault.toFixed(3)} SOL).`);
-        return;
-      }
-    } else {
-      if (botCapital > allocatableBalance) {
-        alert(`Capital insuffisant pour le bot. Requis: ${botCapital} $, Capital allocable (hors Coffre-Fort de Réserve 10%): $${allocatableBalance.toFixed(2)}. Le coffre-fort ($${currentReserveVault.toFixed(2)}) est intouchable et protégé.`);
-        return;
-      }
-    }
+    const botCapital = parseFloat(Math.min(1000, allocatableBalance).toFixed(2));
 
     const newBot = {
       id: 'bot_' + Math.random().toString(36).substring(2, 9),
-      pair: botStrategy === 'AI Autopilot (Machine à Cash)' 
-        ? 'ALL' 
-        : botStrategy === 'Pump.fun Sniper Bot'
-          ? 'SOL:MEME'
-          : botPair,
+      pair: botStrategy === 'AI Autopilot (Machine à Cash)' ? 'ALL' : botPair,
       strategy: botStrategy,
-      timeframe: botStrategy === 'Pump.fun Sniper Bot' ? '0' : botTimeframe,
+      timeframe: botTimeframe,
       capital: botCapital,
       status: 'RUNNING' as const,
       createdAt: Date.now(),
@@ -735,9 +203,6 @@ export default function TradingBotsManager({
       netProfit: 0,
       selectivityMultiplier: 1.0,
       riskProfile: botStrategy === 'AI Autopilot (Machine à Cash)' ? botRiskProfile : undefined,
-      pumpMode: botStrategy === 'Pump.fun Sniper Bot' ? pumpSniperMode : undefined,
-      priorityFee: botStrategy === 'Pump.fun Sniper Bot' ? priorityFee : undefined,
-      subWallet: botSubWallet,
       mode: tradingMode,
       customRules: botCustomRules || undefined
     };
@@ -748,16 +213,8 @@ export default function TradingBotsManager({
     });
 
     setBotCustomRules('');
-
-    if (tradingMode === 'REAL') {
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new Event('web3_wallet_updated'));
-      }
-      addBotLog(newBot.id, newBot.strategy, `Sniper Bot Solana démarré en réel avec ${newBot.capital} SOL de capital allocation.`, 'info');
-    } else {
-      const logPair = newBot.pair === 'ALL' ? 'Scan Global' : newBot.pair.replace('FX:', '').replace('-USD', '').replace('=', '');
-      addBotLog(newBot.id, newBot.strategy, `Bot démarré sur ${logPair} (${newBot.timeframe}m) avec ${newBot.capital} $ de capital.`, 'info');
-    }
+    const logPair = newBot.pair === 'ALL' ? 'Scan Global' : newBot.pair.replace('FX:', '').replace('-USD', '').replace('=', '');
+    addBotLog(newBot.id, newBot.strategy, `Bot démarré sur ${logPair} (${newBot.timeframe}m).`, 'info');
   };
 
   const safeBots = Array.isArray(bots) ? bots : [];
@@ -822,581 +279,6 @@ export default function TradingBotsManager({
         </div>
       )}
 
-      {/* Multi-Wallet Fleet Status Banner */}
-      {/* CENTRE DE CONTRÔLE & SUPERVISION DE LA FLOTTE MULTI-WALLET SOLANA */}
-      <Card className="bg-[#150f21] border border-white/20 rounded-2xl p-5 shadow-2xl space-y-4">
-        {/* EN-TÊTE PRINCIPAL DE LA FLOTTE */}
-        <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 border-b border-white/10 pb-4">
-          <div className="flex items-center gap-3">
-            <div className="h-10 w-10 rounded-xl bg-purple-600/20 border border-purple-500/30 flex items-center justify-center text-purple-300">
-              <Wallet className="h-5 w-5" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <h3 className="font-extrabold text-base uppercase tracking-wider font-headline text-white flex items-center gap-2">
-                  <span>Flotte Multi-Wallet Solana</span>
-                  <Badge className={cn(
-                    "text-[10px] uppercase font-headline font-bold border-none px-2.5 py-0.5 rounded",
-                    effectiveSubWallets.some((w: SubWallet) => (w.balance || 0) >= 0.005)
-                      ? "bg-emerald-500/20 text-emerald-300"
-                      : "bg-amber-500/20 text-amber-300"
-                  )}>
-                    {effectiveSubWallets.filter((w: SubWallet) => (w.balance || 0) >= 0.005).length}/5 Wallets Actifs
-                  </Badge>
-                </h3>
-              </div>
-              <div className="flex items-center gap-2 mt-1 text-xs text-slate-300 flex-wrap">
-                <span className="font-mono font-bold text-white">
-                  Solde Total: {totalSubWalletBalance.toFixed(4)} {isReal ? 'SOL Réel' : 'SOL Démo'}
-                </span>
-                <span className="text-slate-500">•</span>
-                <span className="text-purple-300 font-mono text-[11px]">
-                  {formatSolToUsdAndHtg(totalSubWalletBalance).combinedLabel}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* ACTIONS GLOBALES RAPIDES */}
-          <div className="flex items-center gap-2 flex-wrap w-full lg:w-auto">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={handleRefreshOnChainBalances}
-              disabled={isRefreshingBalances}
-              className="h-9 px-3 bg-white/5 hover:bg-white/10 text-slate-200 border-white/15 text-xs font-bold font-headline uppercase rounded-xl flex items-center gap-1.5"
-            >
-              <RefreshCw className={cn("h-3.5 w-3.5", isRefreshingBalances && "animate-spin text-purple-400")} />
-              Actualiser RPC
-            </Button>
-
-            {!isReal && totalSubWalletBalance < 0.005 && (
-              <Button
-                type="button"
-                size="sm"
-                onClick={() => handleFundDemoFleet(0.5)}
-                className="h-9 px-3 bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs rounded-xl uppercase font-headline flex items-center gap-1.5 border border-emerald-500/40"
-              >
-                <Zap className="h-3.5 w-3.5 fill-white" />
-                Alimenter Démo
-              </Button>
-            )}
-
-            {/* BOUTON RÉÉQUILIBRER LA FLOTTE */}
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={handleRebalanceFleet}
-              disabled={isRebalancing}
-              className="h-9 px-3 bg-white/5 hover:bg-white/10 text-slate-200 border-white/15 text-xs font-bold font-headline uppercase rounded-xl flex items-center gap-1.5"
-              title="Équilibrer les soldes entre les 5 sous-portefeuilles"
-            >
-              <Scale className={cn("h-3.5 w-3.5 text-blue-400", isRebalancing && "animate-spin")} />
-              {isRebalancing ? "Équilibrage..." : "⚖️ Rééquilibrer"}
-            </Button>
-
-            {/* BOUTON RÉCUPÉRER LES LOYERS SOLANA */}
-            {isReal && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={handleRefundRent}
-                disabled={isRefundingRent}
-                className="h-9 px-3 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border-emerald-500/30 text-xs font-bold font-headline uppercase rounded-xl flex items-center gap-1.5"
-                title="Fermer les comptes de tokens vides et récupérer les ~0.00204 SOL de loyer par compte vers Phantom"
-              >
-                <Sparkles className={cn("h-3.5 w-3.5 text-emerald-400", isRefundingRent && "animate-spin")} />
-                {isRefundingRent ? "Récupération..." : "🧹 Loyers (Rent)"}
-              </Button>
-            )}
-
-            {/* BOUTON SÉCURISER LES GAINS */}
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={handleSweepProfitsToVault}
-              className="h-9 px-3 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border-amber-500/30 text-xs font-bold font-headline uppercase rounded-xl flex items-center gap-1.5"
-              title="Sécuriser les profits cumulés des robots dans le Coffre-Fort"
-            >
-              <Lock className="h-3.5 w-3.5 text-amber-400" />
-              🔒 Sécuriser Gains
-            </Button>
-
-            {isReal && (
-              <Button
-                type="button"
-                size="sm"
-                onClick={handleReclaimAllSubWallets}
-                disabled={isLocalReclaiming || isLocalDispersing}
-                className="h-9 px-3 bg-rose-600/30 hover:bg-rose-600/50 text-rose-200 border border-rose-500/40 text-xs font-extrabold uppercase font-headline rounded-xl flex items-center gap-1.5 transition-all"
-              >
-                {isLocalReclaiming ? (
-                  <>
-                    <RefreshCw className="h-3.5 w-3.5 animate-spin text-rose-300" />
-                    Rapatriement...
-                  </>
-                ) : (
-                  <>
-                    <Download className="h-3.5 w-3.5" />
-                    📥 Tout Rapatrier
-                  </>
-                )}
-              </Button>
-            )}
-
-            <Button
-              type="button"
-              size="sm"
-              onClick={() => setIsDisperseModalOpen(true)}
-              className="h-9 px-3.5 bg-purple-600 hover:bg-purple-500 text-white font-extrabold text-xs rounded-xl uppercase font-headline flex items-center gap-1.5 border border-purple-500/40 shadow-lg shadow-purple-900/30"
-            >
-              <Zap className="h-3.5 w-3.5 fill-white" />
-              ⚡ Distribuer SOL
-            </Button>
-          </div>
-        </div>
-
-        {/* ALERTES RAPATRIEMENT DIRECTES */}
-        {reclaimSuccessMsg && (
-          <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-body flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
-              <span className="font-bold">{reclaimSuccessMsg}</span>
-            </div>
-            <button onClick={() => setReclaimSuccessMsg('')} className="text-emerald-400 hover:text-white text-xs">✕</button>
-          </div>
-        )}
-
-        {reclaimErrorMsg && (
-          <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs font-body flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400" />
-              <span>{reclaimErrorMsg}</span>
-            </div>
-            <button onClick={() => setReclaimErrorMsg('')} className="text-rose-400 hover:text-white text-xs">✕</button>
-          </div>
-        )}
-
-        {/* ONGLETS DE SÉLECTION DU SOUS-WALLET */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-          <button
-            type="button"
-            onClick={() => setActiveSubWalletTab(0)}
-            className={cn(
-              "px-3 py-1.5 rounded-xl text-xs font-extrabold uppercase font-headline transition-all flex items-center gap-1.5 shrink-0",
-              activeSubWalletTab === 0
-                ? "bg-purple-600 text-white shadow-lg shadow-purple-900/40"
-                : "bg-black/40 text-slate-300 hover:bg-white/10 hover:text-white border border-white/10"
-            )}
-          >
-            <Layers className="h-3.5 w-3.5" />
-            Vue d&apos;Ensemble (5 Wallets)
-          </button>
-
-          {[1, 2, 3, 4, 5].map((num) => {
-            const w = effectiveSubWallets[num - 1];
-            const bal = w?.balance || 0;
-            const isFunded = bal >= 0.005;
-            const assignedBot = bots.find(b => (b.subWallet || 1) === num);
-
-            return (
-              <button
-                key={num}
-                type="button"
-                onClick={() => setActiveSubWalletTab(num)}
-                className={cn(
-                  "px-3 py-1.5 rounded-xl text-xs font-bold font-headline transition-all flex items-center gap-2 shrink-0 border",
-                  activeSubWalletTab === num
-                    ? "bg-purple-600 text-white border-purple-500 shadow-lg shadow-purple-900/40"
-                    : "bg-black/40 text-slate-300 hover:bg-white/10 hover:text-white border-white/10"
-                )}
-              >
-                <span>Wallet #{num}</span>
-                <span className="font-mono text-[11px] font-bold text-purple-200">
-                  {bal.toFixed(3)} SOL
-                </span>
-                <span className={cn(
-                  "h-2 w-2 rounded-full",
-                  isFunded ? "bg-emerald-400" : "bg-amber-400"
-                )} />
-                {assignedBot && (
-                  <Badge className="bg-white/10 text-[9px] px-1 py-0 rounded uppercase font-headline border-none">
-                    Bot Actif
-                  </Badge>
-                )}
-              </button>
-            );
-          })}
-        </div>
-
-        {/* CONTENU VUE DÉTAILLÉE : SOIT UN SOUS-WALLET SPÉCIFIQUE, SOIT VUE D'ENSEMBLE */}
-        {activeSubWalletTab > 0 ? (
-          (() => {
-            const num = activeSubWalletTab;
-            const w = effectiveSubWallets[num - 1];
-            const bal = w?.balance || 0;
-            const isFunded = bal >= 0.005;
-            const isCopied = copiedSubIndex === (num - 1);
-            const isKeyRevealed = revealedKeyIndex === (num - 1);
-            const assignedBots = bots.filter(b => (b.subWallet || 1) === num);
-            const walletPositions = activePositions.filter(p => p.botId && assignedBots.some(b => b.id === p.botId));
-            const currentFundInput = fundAmountInput[num] || 0.02;
-
-            return (
-              <div className="bg-black/40 border border-white/15 rounded-xl p-5 space-y-5">
-                {/* 1. CARTE D'IDENTITÉ DU SOUS-WALLET */}
-                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-white/10">
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2">
-                      <span className="h-7 w-7 rounded-lg bg-purple-600/30 text-purple-300 font-extrabold flex items-center justify-center text-xs font-headline">
-                        #{num}
-                      </span>
-                      <h4 className="text-base font-extrabold text-white uppercase font-headline">
-                        Sous-Portefeuille #{num}
-                      </h4>
-                      <Badge className={cn(
-                        "text-[10px] uppercase font-headline font-bold border-none px-2 py-0.5 rounded",
-                        isFunded ? "bg-emerald-500/20 text-emerald-300" : "bg-amber-500/20 text-amber-300"
-                      )}>
-                        {isFunded ? "✅ Actif & Prêt au Trading" : "⚠️ Non Renfloué (0.00 SOL)"}
-                      </Badge>
-                    </div>
-
-                    {/* ADRESSE PUBLIQUE SOLSCAN */}
-                    <div className="flex items-center gap-2 text-xs font-mono text-slate-300 pt-1 flex-wrap">
-                      <span className="text-slate-400">Adresse Publique:</span>
-                      <span className="font-bold text-white bg-black/60 px-2 py-0.5 rounded border border-white/10">
-                        {w?.publicKey || 'En attente de génération'}
-                      </span>
-                      {w?.publicKey && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => handleCopySubAddress(w.publicKey, num - 1)}
-                            className="p-1 hover:bg-white/10 rounded text-slate-400 hover:text-white transition-all flex items-center gap-1 text-[11px]"
-                            title="Copier l'adresse publique"
-                          >
-                            {isCopied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
-                            <span>{isCopied ? 'Copié' : 'Copier'}</span>
-                          </button>
-                          <a
-                            href={getExplorerAddressUrl('SOL', w.publicKey)}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="p-1 hover:bg-white/10 rounded text-purple-300 hover:text-white transition-all flex items-center gap-1 text-[11px] underline"
-                          >
-                            <span>Solscan</span>
-                            <ExternalLink className="h-3 w-3" />
-                          </a>
-                        </>
-                      )}
-                    </div>
-
-                    {/* CLÉ PRIVÉE SÉCURISÉE */}
-                    {w?.privateKey && (
-                      <div className="flex items-center gap-2 text-xs font-mono text-slate-400 pt-1 flex-wrap">
-                        <span>Clé Secrète (Phantom):</span>
-                        <span className="font-mono text-slate-300 bg-black/60 px-2 py-0.5 rounded border border-white/10 text-[11px]">
-                          {isKeyRevealed ? w.privateKey : '••••••••••••••••••••••••••••••••••••••••••••'}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setRevealedKeyIndex(isKeyRevealed ? null : (num - 1))}
-                          className="p-1 hover:bg-white/10 rounded text-slate-400 hover:text-white transition-all flex items-center gap-1 text-[11px]"
-                        >
-                          {isKeyRevealed ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                          <span>{isKeyRevealed ? 'Masquer' : 'Révéler'}</span>
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* SOLDE EN DIRECT */}
-                  <div className="text-left md:text-right bg-purple-950/20 border border-purple-500/20 p-3 rounded-xl shrink-0">
-                    <span className="text-xs text-slate-400 font-bold uppercase font-headline block">Solde On-Chain</span>
-                    <span className="font-extrabold text-xl text-white font-mono block">
-                      {bal.toFixed(4)} SOL
-                    </span>
-                    <span className="text-xs text-purple-300 font-mono font-bold block">
-                      {formatSolToUsdAndHtg(bal).combinedLabel}
-                    </span>
-                  </div>
-                </div>
-
-                {/* 2. ACTIONS DE TRANSFERT RAPIDE SUR CE SOUS-WALLET */}
-                <div className="p-4 rounded-xl bg-purple-950/20 border border-purple-500/30 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-                  <div className="space-y-1">
-                    <span className="font-extrabold text-xs uppercase font-headline text-white flex items-center gap-1.5">
-                      <Send className="h-3.5 w-3.5 text-purple-400" />
-                      Alimenter ce Sous-Wallet #{num}
-                    </span>
-                    <p className="text-[11px] text-slate-300">
-                      Envoyez du SOL depuis votre portefeuille Phantom connecté vers ce sous-portefeuille pour le financer individuellement.
-                    </p>
-                  </div>
-
-                  <div className="flex items-center gap-2 w-full md:w-auto">
-                    <Input
-                      type="number"
-                      step="0.01"
-                      min="0.005"
-                      value={currentFundInput}
-                      onChange={(e) => setFundAmountInput(prev => ({ ...prev, [num]: parseFloat(e.target.value) || 0.01 }))}
-                      className="w-28 h-10 bg-black/60 border border-white/15 rounded-xl px-3 text-xs font-mono font-bold text-white focus:ring-[#c2ff0c]"
-                    />
-                    <Button
-                      type="button"
-                      size="sm"
-                      onClick={() => handleFundSpecificSubWallet(num, currentFundInput)}
-                      disabled={isFundingSpecific}
-                      className="h-10 px-3 bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs rounded-xl uppercase font-headline flex items-center gap-1.5 shrink-0"
-                    >
-                      <Zap className="h-3.5 w-3.5 fill-white" />
-                      Envoyer {currentFundInput} SOL
-                    </Button>
-
-                    {isReal && bal > 0.0005 && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        onClick={() => w && handleReclaimSingleSubWallet(w)}
-                        disabled={isLocalReclaiming}
-                        className="h-10 px-3 bg-rose-600/30 hover:bg-rose-600/50 text-rose-200 border border-rose-500/40 font-bold text-xs rounded-xl uppercase font-headline flex items-center gap-1.5 shrink-0"
-                      >
-                        <Download className="h-3.5 w-3.5" />
-                        Rapatrier ce Solde
-                      </Button>
-                    )}
-                  </div>
-                </div>
-
-                {/* 3. LE TRAVAIL DU SOUS-WALLET : ROBOTS ASSIGNÉS & POSITIONS ACTIVES */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {/* ROBOT(S) ACTIF(S) */}
-                  <div className="p-4 rounded-xl bg-black/30 border border-white/10 space-y-3">
-                    <div className="flex items-center justify-between border-b border-white/10 pb-2">
-                      <span className="font-extrabold text-xs uppercase font-headline text-white flex items-center gap-1.5">
-                        <Bot className="h-4 w-4 text-[#c2ff0c]" />
-                        Robot Assigné à ce Wallet ({assignedBots.length})
-                      </span>
-                    </div>
-
-                    {assignedBots.length === 0 ? (
-                      <div className="p-4 text-center text-xs text-slate-300 bg-purple-950/20 rounded-lg border border-purple-500/30 space-y-3">
-                        <p className="font-semibold text-white">
-                          Aucun robot n&apos;est actuellement assigné au Sous-Wallet #{num}.
-                        </p>
-                        <Button
-                          type="button"
-                          size="sm"
-                          onClick={() => {
-                            const newBot: BotInstance = {
-                              id: 'bot_' + Math.random().toString(36).substring(2, 9),
-                              pair: num === 1 ? 'SOL:MEME' : 'BTC',
-                              strategy: num === 1 ? 'Pump.fun Sniper Bot' : 'AI Autopilot (Machine à Cash)',
-                              timeframe: num === 1 ? '0' : '5',
-                              capital: parseFloat((Math.min(0.25, Math.max(0.01, (bal || 0.05) * 0.9))).toFixed(4)),
-                              status: 'RUNNING',
-                              createdAt: Date.now(),
-                              totalTrades: 0,
-                              winningTrades: 0,
-                              consecutiveLosses: 0,
-                              netProfit: 0,
-                              selectivityMultiplier: 1.0,
-                              pumpMode: 'PRECOCE',
-                              priorityFee: 0.001,
-                              subWallet: num,
-                              mode: tradingMode
-                            };
-                            setBots(prev => [...(Array.isArray(prev) ? prev : []), newBot]);
-                            if (typeof window !== 'undefined') {
-                              window.dispatchEvent(new Event('web3_wallet_updated'));
-                            }
-                          }}
-                          className="bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs rounded-lg uppercase px-3 py-1.5 h-8 font-headline flex items-center gap-1.5 mx-auto"
-                        >
-                          <Zap className="h-3.5 w-3.5 fill-white" />
-                          ⚡ Assigner & Démarrer Bot #{num} Immédiatement
-                        </Button>
-                      </div>
-                    ) : (
-                      assignedBots.map(b => (
-                        <div key={b.id} className="p-3 bg-black/50 border border-white/10 rounded-lg space-y-2">
-                          <div className="flex items-center justify-between">
-                            <div className="font-bold text-xs text-white">
-                              {b.strategy}
-                            </div>
-                            <div className="flex items-center gap-2">
-                              <Badge className={cn(
-                                "text-[9px] font-bold uppercase border-none px-2 py-0.5 rounded",
-                                b.status === 'RUNNING' ? "bg-emerald-500/20 text-emerald-300" : "bg-amber-500/20 text-amber-300"
-                              )}>
-                                {b.status === 'RUNNING' ? 'En Cours' : 'En Pause'}
-                              </Badge>
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="ghost"
-                                onClick={() => handleToggleBot(b.id)}
-                                className="h-6 px-2 text-[10px] font-bold text-purple-300 hover:bg-white/10"
-                              >
-                                {b.status === 'RUNNING' ? 'Mettre en pause' : '▶️ Démarrer'}
-                              </Button>
-                            </div>
-                          </div>
-                          <div className="flex items-center justify-between text-xs font-mono text-slate-300">
-                            <span>Paire: {b.pair === 'ALL' ? 'Scan Multi-Actifs' : b.pair}</span>
-                            <span className={cn(
-                              "font-bold",
-                              (b.netProfit || 0) >= 0 ? "text-[#c2ff0c]" : "text-rose-400"
-                            )}>
-                              PnL: {formatSmartPnl(b.netProfit || 0, isReal)} {isReal ? 'SOL' : '$'}
-                            </span>
-                          </div>
-                        </div>
-                      ))
-                    )}
-                  </div>
-
-                  {/* POSITIONS ACTIVES DE CE SOUS-WALLET */}
-                  <div className="p-4 rounded-xl bg-black/30 border border-white/10 space-y-3">
-                    <div className="flex items-center justify-between border-b border-white/10 pb-2">
-                      <span className="font-extrabold text-xs uppercase font-headline text-white flex items-center gap-1.5">
-                        <Activity className="h-4 w-4 text-purple-400" />
-                        Positions Actives en Cours ({walletPositions.length})
-                      </span>
-                    </div>
-
-                    {walletPositions.length === 0 ? (
-                      <div className="p-4 text-center text-xs text-slate-400 bg-black/20 rounded-lg border border-dashed border-white/10">
-                        Aucune position ouverte actuellement pour le Sous-Wallet #{num}.
-                        <p className="text-[11px] text-slate-500 mt-1">Le robot analyse les flux de marché pour détecter un signal d&apos;entrée.</p>
-                      </div>
-                    ) : (
-                      walletPositions.map(p => {
-                        const currentP = livePrices[p.pair] || p.entryPrice;
-                        const pnlVal = (currentP - p.entryPrice) * p.amount * (p.type === 'BUY' ? 1 : -1);
-                        return (
-                          <div key={p.id} className="p-3 bg-black/50 border border-white/10 rounded-lg space-y-1 text-xs">
-                            <div className="flex items-center justify-between">
-                              <span className="font-bold text-white uppercase">{p.pair.replace('SOL:', '')}</span>
-                              <span className={cn(
-                                "font-mono font-bold",
-                                pnlVal >= 0 ? "text-[#c2ff0c]" : "text-rose-400"
-                              )}>
-                                {pnlVal >= 0 ? '+' : ''}{pnlVal.toFixed(4)} SOL
-                              </span>
-                            </div>
-                            <div className="flex items-center justify-between text-[11px] text-slate-400 font-mono">
-                              <span>Entrée: {p.entryPrice.toFixed(4)}</span>
-                              <span>Actuel: {currentP.toFixed(4)}</span>
-                            </div>
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
-                </div>
-              </div>
-            );
-          })()
-        ) : (
-          /* VUE D'ENSEMBLE DES 5 SOUS-WALLETS EN GRILLE */
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-            {effectiveSubWallets.map((w: SubWallet, idx: number) => {
-              const num = idx + 1;
-              const bal = w?.balance || 0;
-              const isFunded = bal >= 0.005;
-              const assignedBots = bots.filter(b => (b.subWallet || 1) === num);
-              const walletPos = activePositions.filter(p => p.botId && assignedBots.some(b => b.id === p.botId));
-
-              return (
-                <div
-                  key={w.publicKey ? `${w.publicKey}_${idx}` : `sw_card_${idx}`}
-                  className="p-4 bg-black/40 border border-white/10 rounded-xl space-y-3 hover:border-purple-500/40 transition-all cursor-pointer"
-                  onClick={() => setActiveSubWalletTab(num)}
-                >
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <span className="h-6 w-6 rounded-lg bg-purple-600/30 text-purple-300 font-bold flex items-center justify-center text-xs font-headline">
-                        #{num}
-                      </span>
-                      <span className="font-extrabold text-sm text-white font-headline">
-                        Wallet #{num}
-                      </span>
-                    </div>
-                    <Badge className={cn(
-                      "text-[9px] uppercase font-headline font-bold border-none px-2 py-0.5 rounded",
-                      isFunded ? "bg-emerald-500/20 text-emerald-300" : "bg-amber-500/20 text-amber-300"
-                    )}>
-                      {isFunded ? "✅ Actif" : "⚠️ 0.00 SOL"}
-                    </Badge>
-                  </div>
-
-                  <div className="bg-black/50 p-2.5 rounded-lg border border-white/5 space-y-0.5">
-                    <span className="text-[10px] text-slate-400 uppercase font-headline block">Solde en direct</span>
-                    <span className="font-extrabold text-base text-white font-mono block">
-                      {bal.toFixed(4)} SOL
-                    </span>
-                    <span className="text-[11px] text-purple-300 font-mono block">
-                      {formatSolToUsdAndHtg(bal).combinedLabel}
-                    </span>
-                  </div>
-
-                  <div className="space-y-1 text-xs">
-                    <div className="flex items-center justify-between text-slate-400 text-[11px]">
-                      <span>Robot Assigné:</span>
-                      <span className="font-bold text-white">
-                        {assignedBots.length > 0 ? assignedBots[0].strategy : 'Aucun'}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between text-slate-400 text-[11px]">
-                      <span>Trades en cours:</span>
-                      <span className="font-bold text-purple-300 font-mono">
-                        {walletPos.length} position{walletPos.length > 1 ? 's' : ''}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2 pt-2 border-t border-white/10">
-                    <Button
-                      type="button"
-                      size="sm"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setActiveSubWalletTab(num);
-                      }}
-                      className="flex-1 h-8 bg-purple-600/30 hover:bg-purple-600/50 text-purple-200 border border-purple-500/30 text-[11px] font-bold uppercase font-headline rounded-lg"
-                    >
-                      Détails & Actions
-                    </Button>
-                    {isReal && bal > 0.0005 && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleReclaimSingleSubWallet(w);
-                        }}
-                        disabled={isLocalReclaiming}
-                        className="h-8 px-2.5 bg-rose-600/30 hover:bg-rose-600/50 text-rose-200 border border-rose-500/30 text-[11px] font-bold uppercase font-headline rounded-lg"
-                        title="Rapatrier vers Phantom"
-                      >
-                        📥 Rapatrier
-                      </Button>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </Card>
-
       {/* Bot Configuration Form */}
       <Card className="bg-[#150f21] border-white/15 rounded-2xl p-6 space-y-5 shadow-2xl">
 
@@ -1411,49 +293,33 @@ export default function TradingBotsManager({
                 <SelectValue placeholder="Choisir une stratégie" />
               </SelectTrigger>
               <SelectContent className="bg-[#150f21] border-white/15 text-white">
-                {tradingMode === 'DEMO' ? (
-                  <>
-                    <SelectItem value="AI Autopilot (Machine à Cash)" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
-                      🤖 IA Autopilot (Machine à Cash)
-                    </SelectItem>
-                    <SelectItem value="Pump.fun Sniper Bot" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
-                      🎯 Pump.fun Sniper Bot (Démo Solana)
-                    </SelectItem>
-                    <SelectItem value="SuperTrend Momentum" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
-                      ⚡ SuperTrend Volatility Momentum
-                    </SelectItem>
-                    <SelectItem value="VWAP Breakout" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
-                      📊 VWAP Volume Weighted Breakout
-                    </SelectItem>
-                    <SelectItem value="RSI Pullback" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
-                      📈 RSI Pullback Reversal
-                    </SelectItem>
-                    <SelectItem value="EMA Cross" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
-                      📉 EMA Golden Cross Trend
-                    </SelectItem>
-                  </>
-                ) : (
-                  <>
-                    <SelectItem value="AI Autopilot (Machine à Cash)" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
-                      🤖 IA Autopilot (Machine à Cash) (Réel)
-                    </SelectItem>
-                    <SelectItem value="Pump.fun Sniper Bot" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
-                      🎯 Pump.fun Sniper Bot (Solana Réel)
-                    </SelectItem>
-                    <SelectItem value="SuperTrend Momentum" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
-                      ⚡ SuperTrend Volatility Momentum (Réel)
-                    </SelectItem>
-                    <SelectItem value="VWAP Breakout" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
-                      📊 VWAP Volume Weighted Breakout (Réel)
-                    </SelectItem>
-                    <SelectItem value="RSI Pullback" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
-                      📈 RSI Pullback Reversal (Réel)
-                    </SelectItem>
-                    <SelectItem value="EMA Cross" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
-                      📉 EMA Golden Cross Trend (Réel)
-                    </SelectItem>
-                  </>
-                )}
+                <SelectItem value="AI Autopilot (Machine à Cash)" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
+                  🤖 IA Autopilot (Machine à Cash)
+                </SelectItem>
+                <SelectItem value="MT5 Smart Money (SMC) & Order Block Sniper" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
+                  🏛️ MT5 Smart Money (SMC) & Order Block
+                </SelectItem>
+                <SelectItem value="MT5 Triple Confluence Pro (Multi-Timeframe)" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
+                  🏛️ MT5 Triple Confluence Pro (EMA/Keltner)
+                </SelectItem>
+                <SelectItem value="MT5 London/NY Session Liquidity Breakout" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
+                  🏛️ MT5 London/NY Session Breakout
+                </SelectItem>
+                <SelectItem value="SuperTrend Momentum" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
+                  ⚡ SuperTrend Volatility Momentum
+                </SelectItem>
+                <SelectItem value="VWAP Breakout" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
+                  📊 VWAP Volume Weighted Breakout
+                </SelectItem>
+                <SelectItem value="RSI Pullback" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
+                  📈 RSI Pullback Reversal
+                </SelectItem>
+                <SelectItem value="EMA Cross" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
+                  📉 EMA Golden Cross Trend
+                </SelectItem>
+                <SelectItem value="BB Mean Reversion" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
+                  🎯 Bollinger Bands Mean Reversion
+                </SelectItem>
               </SelectContent>
             </Select>
           </div>
@@ -1466,15 +332,6 @@ export default function TradingBotsManager({
                 </CardTitle>
                 <p className="text-xs text-slate-300 font-medium font-body leading-relaxed">
                   L&apos;IA analyse le marché Forex & Crypto en temps réel pour ouvrir et gérer des positions optimales de manière 100% autonome.
-                </p>
-              </div>
-            ) : botStrategy === 'Pump.fun Sniper Bot' ? (
-              <div className="space-y-1 bg-purple-950/25 border border-purple-500/20 p-3.5 rounded-xl">
-                <CardTitle className="text-sm font-extrabold uppercase tracking-wider text-purple-300 font-headline flex items-center gap-2">
-                  <span>🎯</span> Pump.fun Solana Sniper
-                </CardTitle>
-                <p className="text-xs text-slate-300 font-medium font-body leading-relaxed">
-                  Scanne le Launchpad Solana en temps réel. Achète les nouveaux jetons de bonding curve ayant un momentum social exceptionnel et encaisse les profits rapidement.
                 </p>
               </div>
             ) : botStrategy === 'MT5 Smart Money (SMC) & Order Block Sniper' ? (
@@ -1525,11 +382,6 @@ export default function TradingBotsManager({
                 <span className="h-2 w-2 rounded-full bg-[#c2ff0c] animate-pulse mr-2" />
                 Tous les Actifs (Scan Global Continu)
               </div>
-            ) : botStrategy === 'Pump.fun Sniper Bot' ? (
-              <div className="w-full h-11 bg-purple-950/30 border border-purple-500/40 rounded-xl px-4 flex items-center text-xs text-purple-300 font-body font-bold">
-                <span className="h-2 w-2 rounded-full bg-purple-400 animate-pulse mr-2" />
-                Solana Meme Coins Launchpad Stream (Pump.fun)
-              </div>
             ) : (
               <Select value={botPair} onValueChange={setBotPair}>
                 <SelectTrigger className="w-full h-11 bg-black/40 border border-white/15 rounded-xl px-4 text-sm text-white font-bold font-body focus:ring-[#c2ff0c]">
@@ -1546,124 +398,13 @@ export default function TradingBotsManager({
             )}
           </div>
 
-          {/* Capital allocation */}
-          <div className="space-y-2">
-            <div className="flex justify-between items-center">
-              <label className="text-xs font-extrabold text-slate-200 uppercase tracking-wider font-headline">
-                {tradingMode === 'REAL' ? "Capital Allocateur (SOL)" : "Capital Allocateur (USD)"}
-              </label>
-              <span className="text-xs text-emerald-400 font-mono font-bold">
-                {tradingMode === 'REAL'
-                  ? `Allocable: ${formatSmartCrypto(allocatableBalance, 'SOL')} (Hors Coffre ${formatSmartCrypto(currentReserveVault, 'SOL')})`
-                  : `Allocable: ${formatSmartNumber(allocatableBalance, '$')} (Hors Coffre ${formatSmartNumber(currentReserveVault, '$')})`}
-              </span>
-            </div>
-            <Input
-              type="number"
-              min="0"
-              step={tradingMode === 'REAL' ? "0.01" : "10"}
-              placeholder={tradingMode === 'REAL' ? "Ex: 0.25" : "Ex: 500"}
-              value={botCapitalInput}
-              onChange={(e) => {
-                const raw = e.target.value;
-                setBotCapitalInput(raw);
-                const parsed = parseFloat(raw);
-                if (!isNaN(parsed) && parsed >= 0) {
-                  setBotCapital(parsed);
-                } else if (raw === '') {
-                  setBotCapital(0);
-                }
-              }}
-              className="w-full h-11 bg-black/40 border border-white/15 rounded-xl px-4 text-sm font-bold focus:ring-[#c2ff0c] text-white font-body"
-            />
-            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-              {(tradingMode === 'REAL' ? [0.05, 0.1, 0.25, 0.5, 1] : [50, 100, 250, 500, 1000, 2500]).map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  onClick={() => handleSetCapitalValue(preset)}
-                  className={cn(
-                    "px-2 py-1 rounded-lg text-[10px] font-mono font-bold border transition-all",
-                    botCapital === preset
-                      ? "bg-[#c2ff0c] text-black border-[#c2ff0c]"
-                      : "bg-white/5 text-slate-300 border-white/10 hover:bg-white/10 hover:text-white"
-                  )}
-                >
-                  {preset} {tradingMode === 'REAL' ? 'SOL' : '$'}
-                </button>
-              ))}
-              {allocatableBalance > 0 && (
-                <button
-                  type="button"
-                  onClick={() => handleSetCapitalValue(allocatableBalance)}
-                  className="px-2 py-1 rounded-lg text-[10px] font-mono font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25 transition-all"
-                >
-                  Max ({tradingMode === 'REAL' ? `${allocatableBalance.toFixed(3)} SOL` : `${allocatableBalance.toFixed(0)} $`})
-                </button>
-              )}
-            </div>
-            {filteredBots.length > 0 && botCapital > 0 && (
-              <Button
-                type="button"
-                size="sm"
-                onClick={handleApplyCapitalToAllBots}
-                className="w-full h-8 mt-1 bg-[#c2ff0c]/15 hover:bg-[#c2ff0c]/25 text-[#c2ff0c] border border-[#c2ff0c]/30 font-headline font-bold text-[10px] uppercase rounded-lg flex items-center justify-center gap-1.5"
-              >
-                <Zap className="h-3 w-3 fill-[#c2ff0c]" />
-                Appliquer {botCapital} {tradingMode === 'REAL' ? 'SOL' : '$'} à mes {filteredBots.length} bot(s) actif(s)
-              </Button>
-            )}
-          </div>
-
-          {/* Multi-Wallet Sub-Wallet Selector */}
-          {tradingMode === 'REAL' && (
-            <div className="space-y-2">
-              <div className="flex justify-between items-center">
-                <label className="text-xs font-extrabold text-slate-200 uppercase tracking-wider font-headline">
-                  Sous-Portefeuille Dédié au Bot (Multi-Wallet)
-                </label>
-                <span className="text-xs text-purple-300 font-mono font-bold">
-                  Solde: {formatSmartCrypto(effectiveSubWallets[botSubWallet - 1]?.balance || 0, 'SOL')}
-                </span>
-              </div>
-              <Select value={botSubWallet.toString()} onValueChange={(v) => setBotSubWallet(parseInt(v, 10))}>
-                <SelectTrigger className="w-full h-11 bg-black/40 border border-white/15 rounded-xl px-4 text-sm text-white font-bold font-body focus:ring-[#c2ff0c]">
-                  <SelectValue placeholder="Choisir le sous-wallet du bot" />
-                </SelectTrigger>
-                <SelectContent className="bg-[#150f21] border-white/15 text-white">
-                  {[1, 2, 3, 4, 5].map((num) => {
-                    const bal = effectiveSubWallets[num - 1]?.balance || 0;
-                    const isFunded = bal >= 0.005;
-                    return (
-                      <SelectItem key={num} value={num.toString()} className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
-                        Sous-Wallet #{num} — {formatSmartCrypto(bal, 'SOL')} {isFunded ? '✅ (Actif)' : '⚠️ (0.00 SOL - Non renfloué)'}
-                      </SelectItem>
-                    );
-                  })}
-                </SelectContent>
-              </Select>
-            </div>
-          )}
-
-          {/* Start Button */}
-          {botStrategy === 'AI Autopilot (Machine à Cash)' ? (
             <Button
               type="submit"
-              className="w-full h-12 bg-[#c2ff0c] hover:bg-[#c2ff0c]/90 text-black font-extrabold text-xs rounded-xl transition-all duration-300 font-headline uppercase tracking-wider mt-2 flex items-center justify-center gap-2 hover:shadow-[0_0_25px_rgba(194,255,12,0.5)] border-none"
+              className="w-full h-12 bg-[#c2ff0c] hover:bg-[#c2ff0c]/90 text-black font-extrabold text-xs rounded-xl transition-all duration-300 font-headline uppercase tracking-wider mt-2 flex items-center justify-center gap-2 hover:shadow-[0_0_25px_rgba(194,255,12,0.5)] border-none cursor-pointer"
             >
               <Play className="h-4 w-4 fill-black text-black" />
-              Activer la Machine à Cash IA
+              Démarrer le Robot Quantitatif
             </Button>
-          ) : (
-            <Button
-              type="submit"
-              disabled={tradingMode === 'REAL' && !isSolanaWalletActive}
-              className="w-full h-12 bg-purple-600 hover:bg-purple-500 disabled:bg-white/10 disabled:text-white/30 text-white font-extrabold text-xs rounded-xl transition-all duration-300 font-headline uppercase tracking-wider mt-2 flex items-center justify-center gap-2 hover:shadow-[0_0_25px_rgba(147,51,234,0.5)] border border-purple-500/40"
-            >
-              <Play className="h-4 w-4 fill-white animate-pulse" />
-              Lancer le Sniper Bot Solana
-            </Button>
-          )}
         </form>
       </Card>
 
@@ -1763,9 +504,7 @@ export default function TradingBotsManager({
                     <div className="flex justify-between items-start pr-4">
                       <div>
                         <div className="text-xs font-body font-bold flex items-center gap-1.5">
-                          {b.strategy === 'Pump.fun Sniper Bot' ? (
-                            <span className="text-purple-400 font-bold">🟣 Stream Solana (Pump.fun)</span>
-                          ) : b.pair === 'ALL' ? (
+                          {b.pair === 'ALL' ? (
                             <span className="text-[#c2ff0c] font-bold">🤖 Scan Multi-Actifs</span>
                           ) : (
                             <>
@@ -1792,82 +531,6 @@ export default function TradingBotsManager({
                             </Badge>
                           )}
                         </div>
-                        <div className="text-xs font-extrabold text-slate-200 font-mono mt-1 flex items-center flex-wrap gap-1.5">
-                          {editingBotId === b.id ? (
-                            <div className="flex items-center gap-1.5 bg-black/60 border border-[#c2ff0c]/40 rounded-lg px-2 py-1">
-                              <input
-                                type="number"
-                                min="0"
-                                step={b.mode === 'REAL' ? "0.01" : "10"}
-                                value={editingBotCapitalInput}
-                                onChange={(e) => setEditingBotCapitalInput(e.target.value)}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') {
-                                    e.preventDefault();
-                                    handleSaveSingleBotCapital(b.id);
-                                  } else if (e.key === 'Escape') {
-                                    setEditingBotId(null);
-                                  }
-                                }}
-                                className="w-24 bg-transparent text-xs font-mono font-bold text-white focus:outline-none"
-                                autoFocus
-                              />
-                              <span className="text-[10px] text-slate-400">{b.mode === 'REAL' ? 'SOL' : '$'}</span>
-                              <button
-                                type="button"
-                                onClick={() => handleSaveSingleBotCapital(b.id)}
-                                className="px-2 py-0.5 rounded bg-[#c2ff0c] text-black text-[10px] font-headline font-extrabold uppercase hover:bg-[#c2ff0c]/90"
-                              >
-                                OK
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setEditingBotId(null)}
-                                className="px-1.5 py-0.5 rounded bg-white/10 text-slate-300 text-[10px] font-headline font-bold hover:bg-white/20"
-                              >
-                                ✕
-                              </button>
-                            </div>
-                          ) : (
-                            <>
-                              <span>Capital: {formatSmartCrypto(((b.mode === 'REAL') && (b.capital || 0) > 50 ? 0.1 : (typeof b.capital === 'number' && !isNaN(b.capital) ? b.capital : (b.mode === 'REAL' ? 0.1 : 1000))), b.mode === 'REAL' ? 'SOL' : '$')}</span>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditingBotId(b.id);
-                                  setEditingBotCapitalInput(String(typeof b.capital === 'number' && !isNaN(b.capital) ? b.capital : (b.mode === 'REAL' ? 0.1 : 1000)));
-                                }}
-                                className="text-[10px] px-1.5 py-0.5 rounded bg-white/10 hover:bg-[#c2ff0c]/20 text-slate-300 hover:text-[#c2ff0c] border border-white/10 font-headline font-bold transition-all"
-                                title="Modifier le capital alloué à ce robot"
-                              >
-                                ✏️ Modifier
-                              </button>
-                            </>
-                          )}
-                          {(b.mode !== 'REAL' && b.capital > allocatableBalance && allocatableBalance > 0) && (
-                            <span className="text-[10px] text-amber-400 font-normal bg-amber-400/10 border border-amber-400/20 px-1.5 py-0.5 rounded">
-                              (Plafonné à ${allocatableBalance.toFixed(2)} dispo)
-                            </span>
-                          )}
-                        </div>
-                        {tradingMode === 'REAL' && (
-                          <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
-                            <span className="text-[10px] px-2 py-0.5 rounded bg-purple-950/40 border border-purple-500/30 text-purple-300 font-mono font-bold flex items-center gap-1">
-                              <Wallet className="h-2.5 w-2.5" />
-                              Sous-Wallet #{b.subWallet || 1}
-                            </span>
-                            {((effectiveSubWallets[(b.subWallet || 1) - 1]?.balance || 0) < 0.002) ? (
-                              <span className="text-[10px] px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300 font-headline font-bold uppercase flex items-center gap-1">
-                                <AlertTriangle className="h-2.5 w-2.5 text-amber-400" />
-                                0.00 SOL (Non renfloué)
-                              </span>
-                            ) : (
-                              <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-mono font-bold">
-                                {(effectiveSubWallets[(b.subWallet || 1) - 1]?.balance || 0).toFixed(3)} SOL (Actif)
-                              </span>
-                            )}
-                          </div>
-                        )}
                       </div>
 
                       <div className="text-right">
@@ -1881,48 +544,6 @@ export default function TradingBotsManager({
                       </div>
                     </div>
 
-                    {/* Bouton direct pour transférer les fonds alloués au sous-wallet */}
-                    {tradingMode === 'REAL' && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        onClick={() => handleFundBotSubWallet(b)}
-                        disabled={fundingBotId === b.id}
-                        className="w-full h-8 px-2.5 text-[11px] font-extrabold uppercase rounded-lg bg-purple-600/30 hover:bg-purple-600/50 text-purple-200 border border-purple-500/40 flex items-center justify-center gap-1.5 font-headline transition-all"
-                      >
-                        {fundingBotId === b.id ? (
-                          <>
-                            <RefreshCw className="h-3 w-3 animate-spin text-purple-300" />
-                            Transfert de {b.capital || 0.05} SOL en cours...
-                          </>
-                        ) : (
-                          <>
-                            <Zap className="h-3 w-3 text-purple-300 fill-purple-300" />
-                            ⚡ Transférer {b.capital || 0.05} SOL vers Sous-Wallet #{b.subWallet || 1}
-                          </>
-                        )}
-                      </Button>
-                    )}
-
-                    {tradingMode === 'DEMO' && ((effectiveSubWallets[(b.subWallet || 1) - 1]?.balance || 0) < 0.005) && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        onClick={() => handleFundBotSubWalletDemo(b)}
-                        className="w-full h-8 px-2.5 text-[11px] font-extrabold uppercase rounded-lg bg-emerald-600/30 hover:bg-emerald-600/50 text-emerald-200 border border-emerald-500/40 flex items-center justify-center gap-1.5 font-headline transition-all"
-                      >
-                        <Zap className="h-3 w-3 text-emerald-300 fill-emerald-300" />
-                        ⚡ Allouer {typeof b.capital === 'number' && b.capital < 50 ? b.capital : 0.5} SOL Démo vers Sous-Wallet #{b.subWallet || 1}
-                      </Button>
-                    )}
-
-                    {/* Auto-transfer status indicator — no manual action needed */}
-                    {tradingMode === 'REAL' && (b.netProfit || b.pnl || 0) > 0.000001 && (
-                      <div className="w-full h-8 rounded-lg bg-amber-500/10 border border-amber-500/25 flex items-center justify-center gap-2 text-[11px] font-bold font-headline text-amber-300 uppercase">
-                        <span className="h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse" />
-                        ⏳ Sweep on-chain en attente — financer le sous-wallet pour activer
-                      </div>
-                    )}
                     {tradingMode === 'REAL' && (b.netProfit || b.pnl || 0) === 0 && (b.totalTrades || 0) > 0 && (
                       <div className="w-full h-8 rounded-lg bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-center gap-2 text-[11px] font-bold font-headline text-emerald-400 uppercase">
                         <span className="text-emerald-400">✅</span>
@@ -2055,16 +676,6 @@ export default function TradingBotsManager({
                           </span>
                         </div>
                         <p className="text-xs text-white font-body font-medium leading-relaxed">{l.learningEffect}</p>
-                        {l.txHash ? (
-                          <a
-                            href={getExplorerTxUrl((l as any).chain || 'SOL', l.txHash)}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 text-[10px] text-cyan-400 hover:text-cyan-300 underline font-mono mt-1"
-                          >
-                            🔗 Confirmé sur {(l as any).chain?.toUpperCase().includes('BSC') ? 'BscScan' : 'Solscan'}: {l.txHash.slice(0, 10)}...{l.txHash.slice(-6)}
-                          </a>
-                        ) : null}
                       </div>
                       <div className="shrink-0 text-right flex flex-col items-end gap-1.5">
                         <span className="text-xs text-slate-300 font-body block">
@@ -2248,260 +859,6 @@ export default function TradingBotsManager({
           </CardContent>
         </Card>
       </div>
-
-      {/* MODAL DE GESTION & DISTRIBUTION DE LA FLOTTE MULTI-WALLET */}
-      <Dialog open={isDisperseModalOpen} onOpenChange={setIsDisperseModalOpen}>
-        <DialogContent className="bg-[#150f21] border border-white/20 text-white max-w-xl rounded-2xl p-6 shadow-2xl space-y-4">
-          <DialogHeader className="space-y-1.5 border-b border-white/10 pb-4">
-            <div className="flex items-center justify-between">
-              <DialogTitle className="text-lg font-extrabold uppercase tracking-wide font-headline flex items-center gap-2 text-white">
-                <Wallet className="h-5 w-5 text-purple-400" />
-                <span>Flotte Multi-Wallet Solana ({effectiveSubWallets.filter((w: SubWallet) => (w.balance || 0) >= 0.005).length}/5 Actifs)</span>
-              </DialogTitle>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={handleRefreshOnChainBalances}
-                disabled={isRefreshingBalances}
-                className="h-8 px-2.5 text-xs text-purple-300 hover:text-white bg-purple-500/10 hover:bg-purple-500/20 rounded-lg flex items-center gap-1.5 border border-purple-500/20"
-              >
-                <RefreshCw className={cn("h-3.5 w-3.5", isRefreshingBalances && "animate-spin")} />
-                Actualiser
-              </Button>
-            </div>
-            <DialogDescription className="text-xs text-slate-300 font-body leading-relaxed">
-              Distribuez du SOL vers vos 5 sous-portefeuilles pour permettre aux robots de sniper, moyenner et prendre des profits en parallèle sans bloquer votre portefeuille principal.
-            </DialogDescription>
-          </DialogHeader>
-
-          {/* TABLEAU DES 5 SOUS-WALLETS */}
-          <div className="space-y-2 max-h-[200px] overflow-y-auto pr-1">
-            {effectiveSubWallets.map((w: SubWallet, idx: number) => {
-              const num = idx + 1;
-              const isFunded = (w.balance || 0) >= 0.005;
-              const isCopied = copiedSubIndex === idx;
-
-              return (
-                <div 
-                  key={w.publicKey ? `${w.publicKey}_${idx}` : `sw_${idx}`}
-                  className="p-2.5 bg-black/40 border border-white/10 rounded-xl flex items-center justify-between gap-2 text-xs font-mono"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <span className="h-6 w-6 rounded-lg bg-purple-500/20 text-purple-300 font-bold flex items-center justify-center text-xs font-headline">
-                      #{num}
-                    </span>
-                    <div>
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-slate-200 font-bold text-xs">
-                          {w.publicKey ? `${w.publicKey.slice(0, 6)}...${w.publicKey.slice(-6)}` : 'Non généré'}
-                        </span>
-                        {w.publicKey && (
-                          <button
-                            type="button"
-                            onClick={() => handleCopySubAddress(w.publicKey, idx)}
-                            className="p-1 hover:bg-white/10 rounded text-slate-400 hover:text-white transition-all"
-                            title="Copier l'adresse publique"
-                          >
-                            {isCopied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <span className="font-extrabold text-white text-xs">
-                      {(w.balance || 0).toFixed(3)} SOL
-                    </span>
-                    <Badge className={cn(
-                      "text-[9px] uppercase font-headline font-bold border-none px-2 py-0.5 rounded",
-                      isFunded ? "bg-emerald-500/20 text-emerald-300" : "bg-amber-500/20 text-amber-300"
-                    )}>
-                      {isFunded ? "✅ Actif" : "⚠️ Vide"}
-                    </Badge>
-                    {(w.balance || 0) > 0.0005 && isReal && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => handleReclaimSingleSubWallet(w)}
-                        disabled={isLocalReclaiming}
-                        className="h-7 px-2 text-[10px] font-bold text-rose-300 hover:text-white bg-rose-500/15 hover:bg-rose-500/30 border border-rose-500/30 rounded-lg font-headline uppercase transition-all"
-                        title="Rapatrier ce solde vers Phantom"
-                      >
-                        📥 Rapatrier
-                      </Button>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-
-          {/* FORMULAIRE DE MONTANT AVEC MAX AUTO */}
-          {(() => {
-            const totalRequired = customDisperseAmount * 5;
-            const availableSol = solanaBalance ?? 0;
-            const maxAutoPerWallet = Math.max(0.001, parseFloat(((Math.max(0, availableSol - 0.006)) / 5).toFixed(3)));
-            const isInsufficient = isReal && availableSol > 0 && availableSol < totalRequired + 0.001;
-
-            return (
-              <div className="p-4 rounded-xl bg-purple-950/20 border border-purple-500/30 space-y-3 font-body">
-                <div className="flex justify-between items-center text-xs">
-                  <label className="font-bold text-slate-200 uppercase font-headline tracking-wide">
-                    Montant par Sous-Wallet (SOL)
-                  </label>
-                  <div className="flex items-center gap-2">
-                    {availableSol > 0.008 && (
-                      <button
-                        type="button"
-                        onClick={() => setCustomDisperseAmount(maxAutoPerWallet)}
-                        className="px-2 py-0.5 rounded bg-purple-500/30 hover:bg-purple-500/50 text-purple-200 text-[10px] font-bold uppercase tracking-wide font-headline transition-all"
-                      >
-                        ⚡ Max Auto ({maxAutoPerWallet.toFixed(3)}/w)
-                      </button>
-                    )}
-                    <span className="font-mono text-purple-300 font-bold">
-                      Total: {totalRequired.toFixed(3)} SOL
-                    </span>
-                  </div>
-                </div>
-
-                <Input
-                  type="number"
-                  step="0.005"
-                  min="0.001"
-                  value={customDisperseAmount}
-                  onChange={(e) => setCustomDisperseAmount(Math.max(0.001, parseFloat(e.target.value) || 0.001))}
-                  className="w-full h-11 bg-black/50 border border-white/15 rounded-xl px-4 text-sm font-bold text-white font-mono focus:ring-[#c2ff0c]"
-                />
-
-                <div className="text-[11px] text-slate-400 flex justify-between">
-                  <span>Solde de votre Wallet Connecté :</span>
-                  <span className="font-mono font-bold text-slate-200">
-                    {solanaBalance !== null ? `${solanaBalance.toFixed(3)} SOL` : 'Non connecté'}
-                  </span>
-                </div>
-
-                {isInsufficient && (
-                  <div className="p-2.5 rounded-lg bg-amber-500/15 border border-amber-500/30 text-[11px] text-amber-300 font-body flex items-start gap-2">
-                    <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400 mt-0.5" />
-                    <div>
-                      <p><strong>Solde insuffisant :</strong> Vous avez <strong>{availableSol.toFixed(3)} SOL</strong> mais <strong>{totalRequired.toFixed(3)} SOL</strong> sont demandés.</p>
-                      <button
-                        type="button"
-                        onClick={() => setCustomDisperseAmount(maxAutoPerWallet)}
-                        className="underline text-purple-300 font-bold mt-1 block hover:text-white"
-                      >
-                        Ajuster automatiquement à {maxAutoPerWallet.toFixed(3)} SOL par wallet ({ (maxAutoPerWallet * 5).toFixed(3) } SOL au total)
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            );
-          })()}
-
-          {/* RETOUR ERREUR / SUCCÈS */}
-          {localDisperseError && (
-            <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs font-body flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400" />
-              <span>{localDisperseError}</span>
-            </div>
-          )}
-
-          {localDisperseTx && (
-            <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-body space-y-1">
-              <div className="flex items-center gap-1.5 font-bold">
-                <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
-                <span>SOL Distribué avec succès on-chain !</span>
-              </div>
-              <a
-                href={getExplorerTxUrl('SOL', localDisperseTx)}
-                target="_blank"
-                rel="noreferrer"
-                className="text-[11px] text-emerald-200 underline flex items-center gap-1 hover:text-white"
-              >
-                Voir sur Solscan ({localDisperseTx.slice(0, 16)}...) <ExternalLink className="h-3 w-3" />
-              </a>
-            </div>
-          )}
-
-          {/* RETOUR RAPATRIEMENT */}
-          {reclaimErrorMsg && (
-            <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs font-body flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400" />
-              <span>{reclaimErrorMsg}</span>
-            </div>
-          )}
-
-          {reclaimSuccessMsg && (
-            <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-body flex items-center gap-2">
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
-              <span className="font-bold">{reclaimSuccessMsg}</span>
-            </div>
-          )}
-
-          {/* BOUTONS D'ACTION */}
-          <div className="space-y-2 pt-2 border-t border-white/10">
-            <div className="flex flex-col sm:flex-row gap-2">
-              <Button
-                type="button"
-                onClick={() => {
-                  handleFundDemoFleet(0.5);
-                  setIsDisperseModalOpen(false);
-                }}
-                variant="outline"
-                className="flex-1 h-11 bg-white/5 hover:bg-white/10 text-slate-200 border-white/15 text-xs font-extrabold uppercase tracking-wider font-headline"
-              >
-                🧪 Démo Virtuelle (0.50 SOL)
-              </Button>
-
-              <Button
-                type="button"
-                onClick={handleExecuteRealDisperse}
-                disabled={isLocalDispersing || isLocalReclaiming || Boolean(isReal && solanaBalance !== null && solanaBalance < (customDisperseAmount * 5 + 0.001))}
-                className="flex-1 h-11 bg-purple-600 hover:bg-purple-500 disabled:bg-white/10 disabled:text-white/30 text-white text-xs font-extrabold uppercase tracking-wider font-headline flex items-center justify-center gap-2 border border-purple-500/40"
-              >
-                {isLocalDispersing ? (
-                  <>
-                    <RefreshCw className="h-4 w-4 animate-spin" />
-                    Distribution On-Chain...
-                  </>
-                ) : (
-                  <>
-                    <Zap className="h-4 w-4 fill-white" />
-                    ⚡ Distribuer SOL Réel
-                  </>
-                )}
-              </Button>
-            </div>
-
-            {/* BOUTON RAPATRIER TOUS LES FONDS VERS LE MASTER WALLET */}
-            {isReal && (
-              <Button
-                type="button"
-                onClick={handleReclaimAllSubWallets}
-                disabled={isLocalReclaiming || isLocalDispersing}
-                className="w-full h-11 bg-rose-600/30 hover:bg-rose-600/50 text-rose-200 border border-rose-500/40 rounded-xl font-bold font-headline uppercase text-xs flex items-center justify-center gap-2 transition-all mt-1"
-              >
-                {isLocalReclaiming ? (
-                  <>
-                    <RefreshCw className="h-4 w-4 animate-spin text-rose-300" />
-                    Rapatriement on-chain vers Phantom en cours...
-                  </>
-                ) : (
-                  <>
-                    <Download className="h-4 w-4" />
-                    📥 Tout Rapatrier vers mon Portefeuille Principal (Phantom)
-                  </>
-                )}
-              </Button>
-            )}
-          </div>
-        </DialogContent>
-      </Dialog>
     </div>
   );
 }

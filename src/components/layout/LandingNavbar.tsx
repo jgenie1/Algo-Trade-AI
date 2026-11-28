@@ -3,7 +3,7 @@
 import LogoIcon from '@/components/icons/LogoIcon';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { ArrowRight,Bot,Building2,LineChart,Menu,Trophy,X,Zap } from 'lucide-react';
+import { ArrowRight,BarChart3,LineChart,Menu,Settings,X,Zap } from 'lucide-react';
 import Link from 'next/link';
 import { useState } from 'react';
 
@@ -12,10 +12,9 @@ export default function LandingNavbar() {
 
   const navLinks = [
     { label: 'Terminal Quant', href: '/terminal', icon: Zap },
-    { label: 'Bots & Stratégies', href: '/strategies', icon: Bot },
-    { label: 'Console ERP', href: '/erp', icon: Building2 },
-    { label: 'Analyse IA', href: '/analysis', icon: LineChart },
-    { label: 'Leaderboard', href: '/strategies/leaderboard', icon: Trophy },
+    { label: 'Analyse IA & Backtest', href: '/analysis', icon: LineChart },
+    { label: 'Performance', href: '/analytics', icon: BarChart3 },
+    { label: 'Paramètres', href: '/settings', icon: Settings },
   ];
 
   return (
@@ -35,7 +34,7 @@ export default function LandingNavbar() {
                 v3.0 Mobile
               </Badge>
             </div>
-            <span className="text-[10px] font-mono text-slate-400 -mt-0.5">Quant & On-Chain Solana</span>
+            <span className="text-[10px] font-mono text-slate-400 -mt-0.5">Terminal Quant Pur</span>
           </div>
         </Link>
 
@@ -58,16 +57,6 @@ export default function LandingNavbar() {
 
         {/* Right Action CTAs */}
         <div className="hidden sm:flex items-center gap-2.5">
-          <Link href="/erp">
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-10 px-4 bg-white/5 hover:bg-white/10 text-white border-white/15 text-xs font-headline font-bold rounded-xl flex items-center gap-1.5 cursor-pointer"
-            >
-              <Building2 className="h-4 w-4 text-purple-400" />
-              <span>ERP Enterprise</span>
-            </Button>
-          </Link>
 
           <Link href="/terminal">
             <Button

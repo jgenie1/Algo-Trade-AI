@@ -43,30 +43,6 @@ export interface BinanceAccountInfo {
   error?: string;
 }
 
-export interface BinanceTradeOrderParams {
-  symbol: string;
-  side: 'BUY' | 'SELL';
-  type: 'MARKET' | 'LIMIT' | 'STOP_LOSS_LIMIT';
-  quantity?: number;
-  quoteOrderQty?: number; // Montant en USDT
-  price?: number;
-  stopPrice?: number;
-  isTestnet?: boolean;
-}
-
-export interface BinanceTradeOrderResult {
-  success: boolean;
-  orderId?: number | string;
-  clientOrderId?: string;
-  symbol: string;
-  status?: string;
-  executedQty?: number;
-  cummulativeQuoteQty?: number;
-  avgPrice?: number;
-  txHash?: string;
-  error?: string;
-  timestamp: number;
-}
 
 const DEFAULT_MCP_ENDPOINT = 'https://agent.binance.com/mcp/agentic';
 const STORAGE_KEY_BINANCE_CONFIG = 'algo_trade_binance_agent_config';
@@ -140,54 +116,6 @@ export async function testBinanceAgentOsLatency(isTestnet: boolean = false): Pro
   }
 }
 
-/**
- * Récupère le cours en direct d'un symbole sur Binance (Spot)
- */
-export async function fetchBinanceLivePrice(symbol: string): Promise<number | null> {
-  const formattedSymbol = symbol.replace('/', '').replace('-', '').replace('FX:', '').replace('SOL:', '').toUpperCase();
-  const pairWithUsdt = formattedSymbol.endsWith('USDT') || formattedSymbol.endsWith('USD') 
-    ? formattedSymbol 
-    : `${formattedSymbol}USDT`;
-
-  try {
-    const res = await fetch(`https://api.binance.com/api/v3/ticker/price?symbol=${pairWithUsdt}`, {
-      cache: 'no-store'
-    });
-    if (!res.ok) return null;
-    const data = await res.json();
-    return parseFloat(data.price);
-  } catch (e) {
-    return null;
-  }
-}
-
-/**
- * Récupère les données de chandeliers (K-lines) pour l'analyse technique
- */
-export async function fetchBinanceKlines(symbol: string, interval: string = '1m', limit: number = 50): Promise<Array<{ time: number; open: number; high: number; low: number; close: number; volume: number }>> {
-  const formattedSymbol = symbol.replace('/', '').replace('-', '').replace('FX:', '').replace('SOL:', '').toUpperCase();
-  const pairWithUsdt = formattedSymbol.endsWith('USDT') || formattedSymbol.endsWith('USD') 
-    ? formattedSymbol 
-    : `${formattedSymbol}USDT`;
-
-  try {
-    const res = await fetch(`https://api.binance.com/api/v3/klines?symbol=${pairWithUsdt}&interval=${interval}&limit=${limit}`, {
-      cache: 'no-store'
-    });
-    if (!res.ok) return [];
-    const data = await res.json();
-    return data.map((k: any) => ({
-      time: k[0],
-      open: parseFloat(k[1]),
-      high: parseFloat(k[2]),
-      low: parseFloat(k[3]),
-      close: parseFloat(k[4]),
-      volume: parseFloat(k[5]),
-    }));
-  } catch (e) {
-    return [];
-  }
-}
 
 /**
  * Récupère les informations du compte et soldes réels via notre API sécurisée Next.js
@@ -267,54 +195,6 @@ export async function fetchBinanceAccountInfo(): Promise<BinanceAccountInfo> {
   }
 }
 
-/**
- * Exécute un ordre réel via Binance Agent OS / API
- */
-export async function executeBinanceAgentTrade(params: BinanceTradeOrderParams): Promise<BinanceTradeOrderResult> {
-  const config = getBinanceAgentConfig();
-
-  if (config.emergencyStopActive) {
-    return {
-      success: false,
-      symbol: params.symbol,
-      error: "⚠️ Ordre bloqué : L'arrêt d'urgence Binance Agent OS (Emergency Stop) est activé.",
-      timestamp: Date.now()
-    };
-  }
-
-  if (!config.apiKey || !config.apiSecret) {
-    return {
-      success: false,
-      symbol: params.symbol,
-      error: "⚠️ Aucune clé API Binance configurée. Veuillez connecter votre Agentic Sub-Account dans les Paramètres.",
-      timestamp: Date.now()
-    };
-  }
-
-  try {
-    const res = await fetch('/api/binance', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action: 'place_order',
-        apiKey: config.apiKey,
-        apiSecret: config.apiSecret,
-        isTestnet: config.isTestnet,
-        order: params
-      })
-    });
-
-    const data = await res.json();
-    return data;
-  } catch (e: any) {
-    return {
-      success: false,
-      symbol: params.symbol,
-      error: e.message || "Erreur de transmission d'ordre Binance",
-      timestamp: Date.now()
-    };
-  }
-}
 
 /**
  * Déclenche l'Arrêt d'Urgence Instantané (Emergency Stop) : Annule tous les ordres ouverts

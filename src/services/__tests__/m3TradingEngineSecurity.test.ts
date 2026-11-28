@@ -11,12 +11,6 @@
  */
 
 import assert from 'node:assert/strict';
-import {
-  getExplorerAddressUrl,
-  getExplorerTokenUrl,
-  getExplorerTxUrl
-} from '../../utils/explorerLinks';
-import { SOLANA_TOKEN_MINTS } from '../pumpFunService';
 import { calculateIndicators } from '../technicalAnalysisService';
 
 interface TestResult {
@@ -42,44 +36,6 @@ export async function runM3SecuritySuite(): Promise<boolean> {
   console.log('\n==============================================================================');
   console.log('▶ [MILESTONE 3] BOT PROTECTION & TRADE EXECUTION SAFETY TESTS');
   console.log('==============================================================================\n');
-
-  // --------------------------------------------------------------------------
-  // SECTION 1: Multi-Chain Public Explorer URL Generation (F10 & R3)
-  // --------------------------------------------------------------------------
-  console.log('--- SECTION 1: Multi-Chain Explorer Routing (Solscan & BscScan) ---');
-
-  await test('M3.1.1: Solana txHash routes to solscan.io/tx/', () => {
-    const solTx = '5wvnQ2pAdt9cM35P3xX9aP6k4R7Y6ZgqB7cT1mockSignature';
-    const url = getExplorerTxUrl('SOL', solTx);
-    assert.equal(url, `https://solscan.io/tx/${solTx}`);
-    assert.equal(getExplorerTxUrl('SOLANA', solTx), `https://solscan.io/tx/${solTx}`);
-  });
-
-  await test('M3.1.2: BSC & EVM txHash routes to bscscan.com/tx/', () => {
-    const bscTx = '0x9b1b742a03cf1c9447385a86a9b7b7a9d60123456789abcdef0123456789abcd';
-    const bscUrl = getExplorerTxUrl('BSC', bscTx);
-    assert.equal(bscUrl, `https://bscscan.com/tx/${bscTx}`);
-    assert.equal(getExplorerTxUrl('EVM', bscTx), `https://bscscan.com/tx/${bscTx}`);
-    assert.equal(getExplorerTxUrl('BNB', bscTx), `https://bscscan.com/tx/${bscTx}`);
-  });
-
-  await test('M3.1.3: Empty or whitespace txHash returns empty string without error', () => {
-    assert.equal(getExplorerTxUrl('SOL', ''), '');
-    assert.equal(getExplorerTxUrl('SOL', '   '), '');
-    assert.equal(getExplorerTxUrl('BSC', ''), '');
-    assert.equal(getExplorerTxUrl('BSC', '  \t\n '), '');
-  });
-
-  await test('M3.1.4: Solana & BSC account and token URLs route correctly', () => {
-    const solAddress = '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU';
-    const bscAddress = '0x1234567890123456789012345678901234567890';
-    
-    assert.equal(getExplorerAddressUrl('SOL', solAddress), `https://solscan.io/account/${solAddress}`);
-    assert.equal(getExplorerAddressUrl('BSC', bscAddress), `https://bscscan.com/address/${bscAddress}`);
-    assert.equal(getExplorerTokenUrl('SOL', solAddress), `https://solscan.io/token/${solAddress}`);
-    assert.equal(getExplorerTokenUrl('BSC', bscAddress), `https://bscscan.com/token/${bscAddress}`);
-    assert.equal(getExplorerTokenUrl('SOL', '   '), '');
-  });
 
   // --------------------------------------------------------------------------
   // SECTION 2: Fail-Closed Sell Execution & Balance Protection (F8 & R2)
@@ -156,42 +112,6 @@ export async function runM3SecuritySuite(): Promise<boolean> {
 
     assert.equal(orderBlocked, true, 'L\'ordre réel sans wallet connecté doit être bloqué immédiatement');
     assert.ok(blockReason.includes('Aucun portefeuille Solana connecté'));
-  });
-
-  await test('M3.3.2: REAL mode strictly rejects unmapped Forex/Commodity pairs without in-memory fallthrough', () => {
-    const tradingMode = 'REAL';
-    const unmappedPairs = ['FX:EURUSD', 'COMM:GOLD', 'FX:GBPUSD', 'IND:SPX500'];
-
-    for (const pair of unmappedPairs) {
-      let isAllowedOnChain = false;
-      let fellThroughToSimulation = false;
-
-      if (tradingMode === 'REAL') {
-        if (pair.startsWith('SOL:')) {
-          isAllowedOnChain = true;
-        } else {
-          const pairSymbol = pair.replace('FX:', '').replace('-USD', '').replace('=X', '').replace('SOL:', '').split(':').pop()?.split('/')[0]?.toUpperCase() || '';
-          const isCryptoOnChain = !!SOLANA_TOKEN_MINTS[pairSymbol];
-          if (isCryptoOnChain) {
-            isAllowedOnChain = true;
-          } else {
-            // FAIL-CLOSED STRICT : Rejet immédiat, pas de fallthrough
-            isAllowedOnChain = false;
-          }
-        }
-      }
-
-      assert.equal(isAllowedOnChain, false, `La paire non on-chain "${pair}" doit être rejetée en mode REAL`);
-      assert.equal(fellThroughToSimulation, false, `La paire "${pair}" ne doit pas créer de position simulée`);
-    }
-  });
-
-  await test('M3.3.3: REAL mode correctly accepts and maps valid SPL tokens (SOLANA_TOKEN_MINTS)', () => {
-    const validSymbols = ['SOL', 'BONK', 'WIF', 'JUP', 'RAY', 'USDC'];
-    for (const sym of validSymbols) {
-      assert.ok(!!SOLANA_TOKEN_MINTS[sym], `Le symbole SPL "${sym}" doit être présent dans SOLANA_TOKEN_MINTS`);
-      assert.ok(SOLANA_TOKEN_MINTS[sym].length >= 32, `L'adresse de mint pour "${sym}" doit être valide (>= 32 chars)`);
-    }
   });
 
   await test('M3.3.4: DEMO mode allows paper trading across both crypto and traditional assets', () => {
@@ -278,99 +198,6 @@ export async function runM3SecuritySuite(): Promise<boolean> {
   // SECTION 6: Challenger M3-2 Empirical Adversarial Matrix
   // --------------------------------------------------------------------------
   console.log('\n--- SECTION 6: Empirical Adversarial Challenge Matrix (Challenger M3-2) ---');
-
-  await test('M3.6.1: Explorer URL routing across diverse casing and chain aliases', () => {
-    const solHash = '5wvnQ2pAdt9cM35P3xX9aP6k4R7Y6ZgqB7cT1mockSignature';
-    const bscHash = '0x9b1b742a03cf1c9447385a86a9b7b7a9d60123456789abcdef0123456789abcd';
-
-    // Solana variations
-    for (const c of ['SOL', 'sol', 'Sol', 'SOLANA', 'solana', 'Solana', 'sol_network']) {
-      assert.equal(getExplorerTxUrl(c, solHash), `https://solscan.io/tx/${solHash}`);
-    }
-
-    // BSC / EVM variations
-    for (const c of ['BSC', 'bsc', 'Bsc', 'EVM', 'evm', 'BNB', 'bnb', 'bsc_testnet']) {
-      assert.equal(getExplorerTxUrl(c, bscHash), `https://bscscan.com/tx/${bscHash}`);
-    }
-  });
-
-  await test('M3.6.2: Harsh whitespace, padding, and null/undefined edge cases', () => {
-    const rawSol = ' \t 5wvnQ2pAdt9cM35P3xX9aP6k4R7Y6ZgqB7cT1mockSignature \n\r ';
-    const cleanSol = '5wvnQ2pAdt9cM35P3xX9aP6k4R7Y6ZgqB7cT1mockSignature';
-    assert.equal(getExplorerTxUrl('SOL', rawSol), `https://solscan.io/tx/${cleanSol}`);
-    assert.equal(getExplorerTxUrl('SOL', '\t\n\r '), '');
-    assert.equal(getExplorerTxUrl('BSC', null as any), '');
-    assert.equal(getExplorerTxUrl('BSC', undefined as any), '');
-  });
-
-  await test('M3.6.3: Paper trade hash suppression in TransactionHistoryTable gate', () => {
-    const renderBlockchainCell = (tx: { txHash?: string; currency?: string }, tradingMode: 'DEMO' | 'REAL') => {
-      if (tradingMode !== 'REAL') return null;
-      if (tx.txHash && !tx.txHash.startsWith('paper_') && !tx.txHash.startsWith('demo_')) {
-        const chain = (tx.currency === 'BNB' || tx.currency === 'BSC' || tx.currency === 'EVM') ? 'BSC' : 'SOL';
-        const url = getExplorerTxUrl(chain, tx.txHash);
-        return { type: 'LINK', url, label: 'Détails' };
-      }
-      return { type: 'TEXT', text: tx.txHash?.startsWith('paper_') ? 'Simulé' : '-' };
-    };
-
-    // Real Solana
-    const solRes = renderBlockchainCell({ txHash: '5wvnQ2pAdt9cM35P3xX9aP6k4R7Y6ZgqB7cT1mockSignature', currency: 'SOL' }, 'REAL');
-    assert.equal(solRes?.type, 'LINK');
-    assert.ok(solRes?.url?.includes('solscan.io/tx/'));
-
-    // Real BSC
-    const bscRes = renderBlockchainCell({ txHash: '0x9b1b742a03cf1c9447385a86a9b7b7a9d60123456789abcdef0123456789abcd', currency: 'BSC' }, 'REAL');
-    assert.equal(bscRes?.type, 'LINK');
-    assert.ok(bscRes?.url?.includes('bscscan.com/tx/'));
-
-    // Paper trade hash
-    const paperRes = renderBlockchainCell({ txHash: 'paper_tx_123456', currency: 'SOL' }, 'REAL');
-    assert.equal(paperRes?.type, 'TEXT');
-    assert.equal(paperRes?.text, 'Simulé');
-
-    // Demo trade hash
-    const demoRes = renderBlockchainCell({ txHash: 'demo_123456', currency: 'SOL' }, 'REAL');
-    assert.equal(demoRes?.type, 'TEXT');
-    assert.equal(demoRes?.text, '-');
-
-    // Empty hash
-    const emptyRes = renderBlockchainCell({ txHash: '', currency: 'SOL' }, 'REAL');
-    assert.equal(emptyRes?.type, 'TEXT');
-    assert.equal(emptyRes?.text, '-');
-
-    // DEMO mode
-    assert.equal(renderBlockchainCell({ txHash: '5wvnQ2p...', currency: 'SOL' }, 'DEMO'), null);
-  });
-
-  await test('M3.6.4: Paper trade hash suppression in ERPLedgerTab gate', () => {
-    const renderErpExplorerCell = (tx: { txHash?: string; currency?: string; mode?: 'DEMO' | 'REAL' }, tradingMode: 'DEMO' | 'REAL') => {
-      const isRealTx = (tx.mode || tradingMode) === 'REAL' && tx.txHash && !tx.txHash.startsWith('paper_') && !tx.txHash.startsWith('demo_');
-      if (isRealTx) {
-        const chain = (tx.currency === 'BNB' || tx.currency === 'BSC' || tx.currency === 'EVM') ? 'BSC' : 'SOL';
-        const explorerUrl = getExplorerTxUrl(chain, tx.txHash!);
-        return { type: 'LINK', url: explorerUrl, text: `${tx.txHash!.slice(0, 8)}...` };
-      }
-      return {
-        type: 'TEXT',
-        text: (tx.mode || tradingMode) === 'REAL' ? 'Livre Interne' : 'Simulé (Paper Trade)'
-      };
-    };
-
-    // Real on-chain
-    const realRes = renderErpExplorerCell({ txHash: '5wvnQ2pAdt9cM35P3xX9aP6k4R7Y6ZgqB7cT1mockSignature', currency: 'SOL', mode: 'REAL' }, 'REAL');
-    assert.equal(realRes.type, 'LINK');
-
-    // Paper in REAL mode
-    const paperRes = renderErpExplorerCell({ txHash: 'paper_bridge_999', currency: 'SOL', mode: 'REAL' }, 'REAL');
-    assert.equal(paperRes.type, 'TEXT');
-    assert.equal(paperRes.text, 'Livre Interne');
-
-    // Demo in DEMO mode
-    const demoRes = renderErpExplorerCell({ txHash: 'demo_999', currency: 'SOL', mode: 'DEMO' }, 'DEMO');
-    assert.equal(demoRes.type, 'TEXT');
-    assert.equal(demoRes.text, 'Simulé (Paper Trade)');
-  });
 
   await test('M3.6.5: Automated Pump.fun Bot trade rejection strictly prevents position inflation', () => {
     let activePositions: any[] = [];
