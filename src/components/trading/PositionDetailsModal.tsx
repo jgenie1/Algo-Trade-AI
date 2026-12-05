@@ -31,7 +31,7 @@ export default function PositionDetailsModal({
   livePrices,
   handleClosePosition
 }: PositionDetailsModalProps) {
-  const { activePositions, setActivePositions, setBalance, setReserveVault, setClosedPositions, setBots } = useAppState();
+  const { activePositions, setActivePositions, setBalance, settleTrade, setClosedPositions, setBots } = useAppState();
   const position = React.useMemo(
     () => activePositions.find(p => p.id === initialPosition.id) || initialPosition,
     [activePositions, initialPosition]
@@ -173,22 +173,9 @@ export default function PositionDetailsModal({
     const halfAmount = parseFloat((position.amount * 0.5).toFixed(2));
     const remainingAmount = parseFloat((position.amount - halfAmount).toFixed(2));
     const halfProfit = profit * 0.5;
-    const autoReserveEnabled = typeof window !== 'undefined' ? localStorage.getItem('auto_reserve_10_percent_enabled') !== 'false' : true;
+    const autoReserveEnabled = true;
 
-    if (halfProfit > 0) {
-      const vaultSkim = autoReserveEnabled ? halfProfit * 0.10 : 0;
-      const netProfit = halfProfit - vaultSkim;
-      setBalance(bal => bal + halfAmount + netProfit);
-      if (vaultSkim > 0) {
-        setReserveVault(vault => {
-          const updated = vault + vaultSkim;
-          if (typeof window !== 'undefined') localStorage.setItem('trade_reserve_vault', updated.toString());
-          return updated;
-        });
-      }
-    } else {
-      setBalance(bal => bal + Math.max(0, halfAmount + halfProfit));
-    }
+    settleTrade(halfAmount, halfProfit, (position.mode === 'REAL' ? 'REAL' : 'DEMO'));
 
     const bufferRatio = 0.003;
     const autoBeSl = isProfit

@@ -30,7 +30,15 @@ export default function PortfolioStatsHeader({
     (p) => p && (p.mode === 'REAL' ? 'REAL' : 'DEMO') === tradingMode
   );
   const unrealizedPnL = equity - balance;
-  const { brokerStatus, refreshBrokerBalance, addDemoFunds } = useAppState();
+  const { brokerStatus, refreshBrokerBalance, addDemoFunds, withdrawFunds, reserveVault } = useAppState();
+  const [wdAmount, setWdAmount] = useState('');
+  const [wdSource, setWdSource] = useState<'AVAILABLE' | 'VAULT'>('AVAILABLE');
+  const [wdMsg, setWdMsg] = useState('');
+  const handleWithdraw = () => {
+    const res = withdrawFunds(parseFloat(wdAmount), wdSource);
+    setWdMsg(res.message);
+    if (res.ok) setWdAmount('');
+  };
   const [showFunds, setShowFunds] = useState(false);
   const [customAmount, setCustomAmount] = useState('');
   const [fundsMsg, setFundsMsg] = useState('');
@@ -86,7 +94,7 @@ export default function PortfolioStatsHeader({
         )}
       </div>
 
-      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 flex-1 justify-end">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 flex-1 justify-end">
         <div className="p-3 bg-black/40 hover:bg-white/[0.04] border border-white/10 hover:border-amber-500/40 rounded-2xl space-y-1 transition-all duration-200 shadow-md">
           <div className="text-[10px] uppercase font-black text-amber-400/90 font-headline tracking-wider flex items-center gap-1.5">
             <Wallet className="h-3.5 w-3.5 text-amber-400" />
@@ -113,6 +121,17 @@ export default function PortfolioStatsHeader({
           </div>
         </div>
 
+        <div className="p-3 bg-black/40 hover:bg-white/[0.04] border border-white/10 hover:border-emerald-500/40 rounded-2xl space-y-1 transition-all duration-200 shadow-md">
+          <div className="text-[10px] uppercase font-black text-emerald-400 font-headline tracking-wider flex items-center gap-1.5">
+            <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
+            Coffre Sécurisé (10%)
+          </div>
+          <div className="text-lg sm:text-xl font-black text-emerald-300 font-headline tracking-tight tabular-nums truncate">
+            {reserveVault.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} $
+          </div>
+          <div className="text-[11px] text-white/50 font-mono truncate">Non réutilisé par les trades</div>
+        </div>
+
         <div className="p-3 bg-black/40 hover:bg-white/[0.04] border border-white/10 hover:border-cyan-500/40 rounded-2xl space-y-1 transition-all duration-200 shadow-md col-span-2 sm:col-span-1">
           <div className="text-[10px] uppercase font-black text-cyan-400 font-headline tracking-wider flex items-center gap-1.5">
             <Activity className="h-3.5 w-3.5 text-cyan-400" />
@@ -134,7 +153,7 @@ export default function PortfolioStatsHeader({
           className="h-9 px-3 text-[11px] font-black uppercase rounded-xl font-headline flex items-center gap-1.5 bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/25 cursor-pointer"
         >
           <PlusCircle className="h-4 w-4" />
-          <span>{isDemo ? 'Ajouter des fonds démo' : 'Alimenter le compte réel'}</span>
+          <span>{isDemo ? 'Ajouter / Retirer des fonds' : 'Fonds du compte réel'}</span>
         </Button>
 
         {showFunds && isDemo && (
@@ -157,6 +176,30 @@ export default function PortfolioStatsHeader({
               Ajouter
             </Button>
             {fundsMsg && <span className="text-[11px] text-emerald-300 font-mono">{fundsMsg}</span>}
+
+            <div className="w-full border-t border-white/10 pt-3 mt-1 flex flex-wrap items-center gap-2">
+              <span className="text-[11px] uppercase font-black text-rose-300 font-headline">Retirer</span>
+              <select
+                value={wdSource}
+                onChange={(e) => setWdSource(e.target.value as 'AVAILABLE' | 'VAULT')}
+                className="h-9 px-2 rounded-xl bg-white/5 border border-white/10 text-white text-xs"
+              >
+                <option value="AVAILABLE" className="bg-[#120d1d]">Solde disponible</option>
+                <option value="VAULT" className="bg-[#120d1d]">Coffre sécurisé</option>
+              </select>
+              <input
+                type="number"
+                min={1}
+                value={wdAmount}
+                onChange={(e) => setWdAmount(e.target.value)}
+                placeholder="Montant"
+                className="h-9 w-28 px-3 rounded-xl bg-white/5 border border-white/10 text-white text-xs font-mono"
+              />
+              <Button variant="ghost" onClick={handleWithdraw} className="h-9 px-3 text-xs font-bold rounded-xl bg-rose-500/20 text-rose-200 border border-rose-500/40 hover:bg-rose-500/30 cursor-pointer">
+                Retirer
+              </Button>
+              {wdMsg && <span className="text-[11px] text-slate-300 font-mono">{wdMsg}</span>}
+            </div>
           </div>
         )}
 

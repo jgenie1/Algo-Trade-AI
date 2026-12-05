@@ -80,6 +80,7 @@ export function useTradingEngine() {
     botLearnings,
     setBotLearnings,
     setTransactions,
+    settleTrade,
     resetDemoData,
     isLoading: isAppLoading
   } = useAppState();
@@ -442,7 +443,7 @@ export function useTradingEngine() {
                 
                 if (shouldTriggerDca) {
                   const newEntryCount = currentEntries + 1;
-                  const dcaAllocatable = Math.max(0, balanceRef.current - (reserveVaultRef.current || 0));
+                  const dcaAllocatable = Math.max(0, balanceRef.current);
                   const remainingBudget = Math.max(0, targetAllocated - botPosition.amount);
                   const chunkAmount = parseFloat(Math.min(targetAllocated / maxDcaEntries, remainingBudget, dcaAllocatable).toFixed(2));
                   if (chunkAmount < Math.min(5, targetAllocated / maxDcaEntries)) {
@@ -1038,7 +1039,7 @@ export function useTradingEngine() {
                 if (bot.capital <= 1) {
                   setBots(prev => prev.map(item => item.id === bot.id ? { ...item, capital: 1000 } : item));
                 }
-                const allocatable = Math.max(0, balanceRef.current);
+                const allocatable = Math.max(0, isRealMode ? 0 : balanceRef.current); // REAL : exécution broker non branchée -> fail-closed
                 const dynamicSize = calculateVolatilityPositionSize({
                   accountCapital: effectiveBotCapital,
                   riskPercentage: 0.015,
@@ -1490,7 +1491,7 @@ export function useTradingEngine() {
           const halfAmount = parseFloat((p.amount * 0.5).toFixed(2));
           const remainingAmount = parseFloat((p.amount - halfAmount).toFixed(2));
           const halfProfit = parseFloat((liveProfit * 0.5).toFixed(2));
-          const autoReserveEnabled = typeof window !== 'undefined' ? localStorage.getItem('auto_reserve_10_percent_enabled') !== 'false' : true;
+          const autoReserveEnabled = true;
           const vaultSkim = autoReserveEnabled ? parseFloat((halfProfit * 0.10).toFixed(2)) : 0;
           const netProfit = parseFloat((halfProfit - vaultSkim).toFixed(2));
 
@@ -1500,15 +1501,7 @@ export function useTradingEngine() {
           p.isBreakEvenLocked = true;
 
           balanceRef.current = balanceRef.current + halfAmount + netProfit;
-          setBalance(bal => bal + halfAmount + netProfit);
-
-          if (vaultSkim > 0 && setReserveVault) {
-            setReserveVault(vault => {
-              const updated = vault + vaultSkim;
-              if (typeof window !== 'undefined') localStorage.setItem('trade_reserve_vault', updated.toString());
-              return updated;
-            });
-          }
+          settleTrade(halfAmount, halfProfit, 'DEMO');
 
           setActivePositions(prev => {
             const next = prev.map(item => item.id === p.id ? {
@@ -1664,7 +1657,7 @@ export function useTradingEngine() {
 
     const isRealPos = isRealOnChainPosition(p);
     const posMode: 'DEMO' | 'REAL' = isRealPos ? 'REAL' : 'DEMO';
-    const autoReserveEnabled = typeof window !== 'undefined' ? localStorage.getItem('auto_reserve_10_percent_enabled') !== 'false' : true;
+    const autoReserveEnabled = true;
     const entry = typeof p.entryPrice === 'number' && !isNaN(p.entryPrice) && p.entryPrice > 0 ? p.entryPrice : (getRealMarketBasePrice(p.pair || '') || exitPrice);
     const priceDiff = exitPrice - entry;
     const pctDiff = entry > 0 ? (priceDiff / entry) : 0;
@@ -1684,12 +1677,8 @@ export function useTradingEngine() {
     const sourceLabel = p.botId || 'manual';
     const botOrManualName = p.botId ? (botConfig?.strategy || 'Bot') : 'Manuel';
 
-    if (profit > 0) {
-      setBalance(bal => bal + amt + profit);
-    } else {
-      const returnAmount = Math.max(0, amt + profit);
-      setBalance(bal => bal + returnAmount);
-    }
+    // 10% de tout profit réalisé est mis au coffre sécurisé (non réutilisable pour les prochains trades)
+    settleTrade(amt, profit, posMode);
 
     const closed = {
       id: p.id,

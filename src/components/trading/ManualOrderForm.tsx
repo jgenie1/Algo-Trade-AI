@@ -69,6 +69,11 @@ export default function ManualOrderForm({
   };
 
   const handleSubmitOrder = async (e: React.FormEvent) => {
+    if (tradingMode === 'REAL') {
+      e.preventDefault();
+      alert('Mode RÉEL : l\'exécution des ordres sur Binance n\'est pas encore branchée. Aucun ordre simulé n\'est passé en réel. Utilisez le mode Démo.');
+      return;
+    }
     e.preventDefault();
     if (isSubmittingOrderRef.current) return;
 

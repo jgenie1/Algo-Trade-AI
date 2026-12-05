@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -38,7 +38,7 @@ export default function ActivePositionsTable({
   handleClosePosition,
   handleCloseAllPositions
 }: ActivePositionsTableProps) {
-  const { activePositions, setActivePositions, setBalance, setReserveVault, setClosedPositions, setBots, tradingMode, isLoading } = useAppState();
+  const { activePositions, setActivePositions, setBalance, settleTrade, setClosedPositions, setBots, tradingMode, isLoading } = useAppState();
   const [closingIds, setClosingIds] = React.useState<Record<string, boolean>>({});
   const [isClosingAll, setIsClosingAll] = React.useState(false);
 
@@ -75,23 +75,10 @@ export default function ActivePositionsTable({
     const halfAmount = parseFloat((p.amount * 0.5).toFixed(2));
     const remainingAmount = parseFloat((p.amount - halfAmount).toFixed(2));
     const halfProfit = parseFloat((totalProfitVal * 0.5).toFixed(2));
-    const autoReserveEnabled = typeof window !== 'undefined' ? localStorage.getItem('auto_reserve_10_percent_enabled') !== 'false' : true;
+    const autoReserveEnabled = true;
     const isLong = p.type === 'BUY' || (p.type as string) === 'LONG';
 
-    if (halfProfit > 0) {
-      const vaultSkim = autoReserveEnabled ? parseFloat((halfProfit * 0.10).toFixed(2)) : 0;
-      const netProfit = parseFloat((halfProfit - vaultSkim).toFixed(2));
-      setBalance(bal => bal + halfAmount + netProfit);
-      if (vaultSkim > 0) {
-        setReserveVault(vault => {
-          const updated = vault + vaultSkim;
-          if (typeof window !== 'undefined') localStorage.setItem('trade_reserve_vault', updated.toString());
-          return updated;
-        });
-      }
-    } else {
-      setBalance(bal => bal + Math.max(0, halfAmount + halfProfit));
-    }
+    settleTrade(halfAmount, halfProfit, 'DEMO');
 
     const isMeme = p.pair?.startsWith('SOL:');
     const isForex = p.pair?.startsWith('FX:');

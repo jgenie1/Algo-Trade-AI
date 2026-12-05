@@ -31,6 +31,43 @@ export function AppContextProvider({ children }: { children: React.ReactNode }) 
   const [realBalance, setRealBalance] = useState<number>(0);
   const [brokerStatus, setBrokerStatus] = useState<BrokerStatus>({ connected: false, source: 'NONE', lastUpdated: 0 });
   const balance = tradingMode === 'REAL' ? realBalance : demoBalance;
+  const realVaultRef = useRef<number>(0);
+
+  // Règlement unique d'un trade clôturé : 10% de tout profit va au coffre sécurisé, le reste revient au solde tradable
+  const settleTrade = (principal: number, profit: number, mode: 'DEMO' | 'REAL'): { vaultSkim: number; credited: number } => {
+    const base = typeof principal === 'number' && isFinite(principal) && principal > 0 ? principal : 0;
+    const pnl = typeof profit === 'number' && isFinite(profit) ? profit : 0;
+    const vaultSkim = pnl > 0 ? parseFloat((pnl * 0.10).toFixed(2)) : 0;
+    const credited = Math.max(0, parseFloat((base + pnl - vaultSkim).toFixed(2)));
+    const setB = mode === 'REAL' ? setRealBalance : setDemoBalance;
+    const setV = mode === 'REAL' ? setRealVault : setDemoVault;
+    setB(prev => parseFloat((prev + credited).toFixed(2)));
+    if (vaultSkim > 0) setV(prev => parseFloat((prev + vaultSkim).toFixed(2)));
+    return { vaultSkim, credited };
+  };
+
+  // Retrait (démo uniquement : l'argent réel se retire chez le broker)
+  const withdrawFunds = (amount: number, source: 'AVAILABLE' | 'VAULT'): { ok: boolean; message: string } => {
+    if (tradingModeRef.current === 'REAL') {
+      return { ok: false, message: 'Mode réel : retirez vos fonds directement sur votre compte Binance.' };
+    }
+    if (typeof amount !== 'number' || !isFinite(amount) || amount <= 0) {
+      return { ok: false, message: 'Montant invalide.' };
+    }
+    const amt = parseFloat(amount.toFixed(2));
+    const current = source === 'VAULT' ? demoVault : demoBalance;
+    if (amt > current) {
+      return { ok: false, message: 'Montant supérieur au solde ' + (source === 'VAULT' ? 'du coffre.' : 'disponible.') };
+    }
+    if (source === 'VAULT') setDemoVault(prev => parseFloat(Math.max(0, prev - amt).toFixed(2)));
+    else setDemoBalance(prev => parseFloat(Math.max(0, prev - amt).toFixed(2)));
+    setTransactions(prev => [{
+      id: 'wd_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7),
+      type: 'WITHDRAW', amount: amt, currency: 'USD', timestamp: Date.now(), status: 'COMPLETED',
+      description: source === 'VAULT' ? 'Retrait depuis le coffre sécurisé (démo)' : 'Retrait du solde disponible (démo)'
+    }, ...(Array.isArray(prev) ? prev : [])]);
+    return { ok: true, message: amt.toLocaleString('fr-FR') + ' $ retirés.' };
+  };
   const setBalance: React.Dispatch<React.SetStateAction<number>> = (v) => {
     const apply = (prev: number) => {
       const next = typeof v === 'function' ? (v as (p: number) => number)(prev) : v;
@@ -43,7 +80,10 @@ export function AppContextProvider({ children }: { children: React.ReactNode }) 
     try {
       const info = await fetchBinanceAccountInfo();
       if (info.isConnected && info.canTrade) {
-        setRealBalance(info.freeBalanceUsdt);
+        const free = info.freeBalanceUsdt;
+        const vaultNow = Math.min(realVaultRef.current, free);
+        setRealVault(vaultNow);
+        setRealBalance(Math.max(0, parseFloat((free - vaultNow).toFixed(2))));
         setBrokerStatus({ connected: true, source: 'BINANCE', lastUpdated: Date.now() });
       } else {
         setRealBalance(0);
@@ -69,7 +109,18 @@ export function AppContextProvider({ children }: { children: React.ReactNode }) 
     return () => clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tradingMode]);
-  const [reserveVault, setReserveVault] = useState<number>(0);
+  // Coffre sécurisé (10% de chaque profit) : séparé du solde tradable, par mode, jamais réutilisé par les trades
+  const [demoVault, setDemoVault] = useState<number>(0);
+  const [realVault, setRealVault] = useState<number>(0);
+  const reserveVault = tradingMode === 'REAL' ? realVault : demoVault;
+  useEffect(() => { realVaultRef.current = realVault; }, [realVault]);
+  const setReserveVault: React.Dispatch<React.SetStateAction<number>> = (v) => {
+    const apply = (prev: number) => {
+      const next = typeof v === 'function' ? (v as (p: number) => number)(prev) : v;
+      return typeof next === 'number' && isFinite(next) ? Math.max(0, parseFloat(next.toFixed(2))) : prev;
+    };
+    if (tradingModeRef.current === 'REAL') setRealVault(apply); else setDemoVault(apply);
+  };
   const [reserveVaultSol, setReserveVaultSol] = useState<number>(0);
   const [activePositions, setActivePositions] = useState<Position[]>([]);
   const [closedPositions, setClosedPositions] = useState<ClosedPosition[]>([]);
@@ -139,7 +190,9 @@ export function AppContextProvider({ children }: { children: React.ReactNode }) 
       if (!isNaN(storedTs)) localUpdatedAtRef.current = storedTs;
       if (mode === 'DEMO') setTradingMode(mode);
       if (bal && !isNaN(parseFloat(bal)) && parseFloat(bal) >= 0) setDemoBalance(parseFloat(bal));
-      if (vault && !isNaN(parseFloat(vault))) setReserveVault(parseFloat(vault));
+      if (vault && !isNaN(parseFloat(vault)) && parseFloat(vault) >= 0) setDemoVault(parseFloat(vault));
+      const vaultReal = localStorage.getItem('trade_reserve_vault_real');
+      if (vaultReal && !isNaN(parseFloat(vaultReal)) && parseFloat(vaultReal) >= 0) setRealVault(parseFloat(vaultReal));
       if (vaultSol && !isNaN(parseFloat(vaultSol))) setReserveVaultSol(parseFloat(vaultSol));
       if (closed) { 
         try { 
@@ -347,7 +400,7 @@ export function AppContextProvider({ children }: { children: React.ReactNode }) 
             }
             if (data.reserveVault !== undefined) {
               const val = typeof data.reserveVault === 'number' && !isNaN(data.reserveVault) ? data.reserveVault : (parseFloat(String(data.reserveVault)) || 0);
-              setReserveVault(prev => {
+              setDemoVault(prev => {
                 if (prev === val) return prev;
                 localStorage.setItem('trade_reserve_vault', val.toString());
                 return val;
@@ -495,7 +548,8 @@ export function AppContextProvider({ children }: { children: React.ReactNode }) 
     try {
       localStorage.setItem('trade_mode', tradingMode);
       localStorage.setItem('trade_balance', demoBalance.toString());
-      localStorage.setItem('trade_reserve_vault', reserveVault.toString());
+      localStorage.setItem('trade_reserve_vault', demoVault.toString());
+      localStorage.setItem('trade_reserve_vault_real', realVault.toString());
       localStorage.setItem('trade_reserve_vault_sol', reserveVaultSol.toString());
       localStorage.setItem('trade_positions', JSON.stringify(activePositions));
       localStorage.setItem('trade_closed', JSON.stringify(closedPositions));
@@ -525,7 +579,7 @@ export function AppContextProvider({ children }: { children: React.ReactNode }) 
         const currentStateObj: AppState = {
           tradeMode: tradingMode,
           balance: demoBalance,
-          reserveVault,
+          reserveVault: demoVault,
           reserveVaultSol,
           positions: activePositions,
           closedPositions,
@@ -548,11 +602,11 @@ export function AppContextProvider({ children }: { children: React.ReactNode }) 
     }, 600);
 
     return () => clearTimeout(timer);
-  }, [tradingMode, demoBalance, reserveVault, reserveVaultSol, activePositions, closedPositions, bots, transactions, botLearnings, botLogs]);
+  }, [tradingMode, demoBalance, demoVault, realVault, reserveVaultSol, activePositions, closedPositions, bots, transactions, botLearnings, botLogs]);
 
   const resetDemoData = () => {
     setDemoBalance(10000);
-    setReserveVault(0);
+    setDemoVault(0);
     setActivePositions(prev => (Array.isArray(prev) ? prev : []).filter(p => isRealOnChainPosition(p)));
     setClosedPositions(prev => (Array.isArray(prev) ? prev : []).filter(c => isRealOnChainPosition(c)));
     setBots(prev => (Array.isArray(prev) ? prev : []).filter(b => b.mode === 'REAL'));
@@ -568,6 +622,8 @@ export function AppContextProvider({ children }: { children: React.ReactNode }) 
       brokerStatus,
       refreshBrokerBalance,
       addDemoFunds,
+      withdrawFunds,
+      settleTrade,
       reserveVault,
       setReserveVault,
       reserveVaultSol,

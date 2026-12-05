@@ -195,6 +195,8 @@ export interface AppContextType {
   brokerStatus: BrokerStatus;
   refreshBrokerBalance: () => Promise<void>;
   addDemoFunds: (amount: number) => boolean;
+  withdrawFunds: (amount: number, source: 'AVAILABLE' | 'VAULT') => { ok: boolean; message: string };
+  settleTrade: (principal: number, profit: number, mode: 'DEMO' | 'REAL') => { vaultSkim: number; credited: number };
   reserveVault: number;
   setReserveVault: React.Dispatch<React.SetStateAction<number>>;
   reserveVaultSol: number;
