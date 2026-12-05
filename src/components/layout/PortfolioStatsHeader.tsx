@@ -2,7 +2,10 @@
 
 import { Button } from '@/components/ui/button';
 import { cn, formatUsdToHtg } from '@/lib/utils';
-import { Activity, RotateCcw, ShieldCheck, Wallet } from 'lucide-react';
+import { useAppState } from '@/context/AppContext';
+import { Activity, PlusCircle, RefreshCw, RotateCcw, ShieldCheck, Wallet } from 'lucide-react';
+import Link from 'next/link';
+import { useState } from 'react';
 
 interface PortfolioStatsHeaderProps {
   tradingMode: 'DEMO' | 'REAL';
@@ -27,6 +30,15 @@ export default function PortfolioStatsHeader({
     (p) => p && (p.mode === 'REAL' ? 'REAL' : 'DEMO') === tradingMode
   );
   const unrealizedPnL = equity - balance;
+  const { brokerStatus, refreshBrokerBalance, addDemoFunds } = useAppState();
+  const [showFunds, setShowFunds] = useState(false);
+  const [customAmount, setCustomAmount] = useState('');
+  const [fundsMsg, setFundsMsg] = useState('');
+
+  const handleAdd = (amt: number) => {
+    setFundsMsg(addDemoFunds(amt) ? '+' + amt.toLocaleString('fr-FR') + ' $ ajoutés au solde démo.' : 'Montant invalide (0 < montant ≤ 1 000 000).');
+    setCustomAmount('');
+  };
 
   return (
     <div className="flex flex-col xl:flex-row items-stretch xl:items-center justify-between gap-4 bg-gradient-to-b from-[#160e29]/95 via-[#110a20]/95 to-[#0d0718]/95 border border-white/15 rounded-3xl p-4 sm:p-5 w-full shadow-[0_20px_50px_rgba(0,0,0,0.8),inset_0_1px_1px_rgba(255,255,255,0.15)] relative overflow-hidden backdrop-blur-2xl transition-all duration-300">
@@ -114,6 +126,62 @@ export default function PortfolioStatsHeader({
           </div>
         </div>
       </div>
-    </div>
+
+      <div className="w-full xl:basis-full order-last">
+        <Button
+          variant="ghost"
+          onClick={() => setShowFunds(v => !v)}
+          className="h-9 px-3 text-[11px] font-black uppercase rounded-xl font-headline flex items-center gap-1.5 bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/25 cursor-pointer"
+        >
+          <PlusCircle className="h-4 w-4" />
+          <span>{isDemo ? 'Ajouter des fonds démo' : 'Alimenter le compte réel'}</span>
+        </Button>
+
+        {showFunds && isDemo && (
+          <div className="mt-3 p-3 rounded-2xl bg-black/40 border border-white/10 flex flex-wrap items-center gap-2">
+            {[1000, 5000, 10000, 50000].map(a => (
+              <Button key={a} variant="ghost" onClick={() => handleAdd(a)} className="h-9 px-3 text-xs font-bold rounded-xl bg-white/5 border border-white/10 text-white hover:bg-white/10 cursor-pointer">
+                +{a.toLocaleString('fr-FR')} $
+              </Button>
+            ))}
+            <input
+              type="number"
+              min={1}
+              max={1000000}
+              value={customAmount}
+              onChange={(e) => setCustomAmount(e.target.value)}
+              placeholder="Montant libre"
+              className="h-9 w-32 px-3 rounded-xl bg-white/5 border border-white/10 text-white text-xs font-mono"
+            />
+            <Button variant="ghost" onClick={() => handleAdd(parseFloat(customAmount))} className="h-9 px-3 text-xs font-bold rounded-xl bg-[#c2ff0c] text-black hover:bg-[#b0ec00] cursor-pointer">
+              Ajouter
+            </Button>
+            {fundsMsg && <span className="text-[11px] text-emerald-300 font-mono">{fundsMsg}</span>}
+          </div>
+        )}
+
+        {showFunds && !isDemo && (
+          <div className="mt-3 p-4 rounded-2xl bg-black/40 border border-white/10 space-y-2 text-xs text-slate-300">
+            <div className="flex items-center gap-2 font-bold">
+              <span className={cn("h-2 w-2 rounded-full", brokerStatus.connected ? "bg-emerald-400" : "bg-rose-500")} />
+              {brokerStatus.connected ? 'Broker connecté (Binance) : le solde affiché est celui de votre compte.' : 'Broker non connecté : aucun ordre réel n\'est possible.'}
+            </div>
+            {!brokerStatus.connected && brokerStatus.error && <p className="text-rose-300 font-mono">{brokerStatus.error}</p>}
+            <p className="text-white/60">
+              L'argent réel ne transite pas par cette application : déposez vos fonds directement sur votre compte Binance (USDT spot). Le solde se met à jour automatiquement toutes les 30 s.
+            </p>
+            <div className="flex flex-wrap gap-2 pt-1">
+              <Button variant="ghost" onClick={() => refreshBrokerBalance()} className="h-9 px-3 text-xs font-bold rounded-xl bg-white/5 border border-white/10 text-white hover:bg-white/10 cursor-pointer flex items-center gap-1.5">
+                <RefreshCw className="h-3.5 w-3.5" /> Actualiser le solde
+              </Button>
+              <Link href="/settings">
+                <Button variant="ghost" className="h-9 px-3 text-xs font-bold rounded-xl bg-[#c2ff0c] text-black hover:bg-[#b0ec00] cursor-pointer">
+                  Connecter Binance (clés API)
+                </Button>
+              </Link>
+            </div>
+          </div>
+        )}
+      </div>    </div>
   );
 }

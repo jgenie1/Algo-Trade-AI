@@ -1135,12 +1135,18 @@ export function useTradingEngine() {
                 }
 
                 const openedPos = { ...newPos, mode: (isRealMode ? 'REAL' : 'DEMO') as 'DEMO' | 'REAL' };
+                // Anti-perte de capital : la marge n'est débitée QUE si la position est réellement ajoutée (pas de doublon)
+                const alreadyOpen = activePositionsRef.current.some(x => x.id === openedPos.id || (x.botId === bot.id && x.pair === openedPos.pair));
+                if (alreadyOpen || calculatedTradeAmt > balanceRef.current + 0.005) {
+                  break;
+                }
+                activePositionsRef.current = [...activePositionsRef.current, openedPos];
                 setActivePositions(prev => {
                   if (prev.some(x => x.id === openedPos.id || (x.botId === bot.id && x.pair === openedPos.pair))) return prev;
                   return [...prev, openedPos];
                 });
-                balanceRef.current = Math.max(0, balanceRef.current - calculatedTradeAmt);
-                setBalance(bal => Math.max(0, bal - calculatedTradeAmt));
+                balanceRef.current = balanceRef.current - calculatedTradeAmt;
+                setBalance(bal => bal - calculatedTradeAmt);
                 addBotLogRef.current(bot.id, bot.strategy, `Ordre ${signal} ouvert sur ${cleanPair} (${calculatedTradeAmt} $) à ${executionPrice.toFixed(5)}. Raison: ${reason}`, 'trade');
                 signalOpened = true;
                 break;

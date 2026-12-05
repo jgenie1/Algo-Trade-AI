@@ -2,8 +2,10 @@
 
 import { AppState,db,DEFAULT_USER,getActiveUserId,saveFullState } from '@/lib/firebase';
 import { fetchLiveUsdHtgRate,getRealMarketBasePrice,initClientUsdHtgRate,isRealOnChainPosition } from '@/lib/utils';
+import { fetchBinanceAccountInfo } from '@/services/binanceMcpService';
 import type {
   AppContextType,
+  BrokerStatus,
   BotInstance,
   BotLearning,
   BotLog,
@@ -17,8 +19,56 @@ import React,{ createContext,useContext,useEffect,useRef,useState } from 'react'
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
 export function AppContextProvider({ children }: { children: React.ReactNode }) {
-  const [tradingMode, setTradingMode] = useState<'DEMO' | 'REAL'>('DEMO');
-  const [balance, setBalance] = useState<number>(10000);
+  const [tradingMode, setTradingModeState] = useState<'DEMO' | 'REAL'>('DEMO');
+  const tradingModeRef = useRef<'DEMO' | 'REAL'>('DEMO');
+  const setTradingMode: React.Dispatch<React.SetStateAction<'DEMO' | 'REAL'>> = (v) => {
+    const next = typeof v === 'function' ? (v as (p: 'DEMO' | 'REAL') => 'DEMO' | 'REAL')(tradingModeRef.current) : v;
+    tradingModeRef.current = next;
+    setTradingModeState(next);
+  };
+  // Deux registres strictement séparés : le démo (local) et le réel (lu depuis le broker, jamais inventé)
+  const [demoBalance, setDemoBalance] = useState<number>(10000);
+  const [realBalance, setRealBalance] = useState<number>(0);
+  const [brokerStatus, setBrokerStatus] = useState<BrokerStatus>({ connected: false, source: 'NONE', lastUpdated: 0 });
+  const balance = tradingMode === 'REAL' ? realBalance : demoBalance;
+  const setBalance: React.Dispatch<React.SetStateAction<number>> = (v) => {
+    const apply = (prev: number) => {
+      const next = typeof v === 'function' ? (v as (p: number) => number)(prev) : v;
+      return typeof next === 'number' && isFinite(next) ? Math.max(0, next) : prev;
+    };
+    if (tradingModeRef.current === 'REAL') setRealBalance(apply); else setDemoBalance(apply);
+  };
+
+  const refreshBrokerBalance = async () => {
+    try {
+      const info = await fetchBinanceAccountInfo();
+      if (info.isConnected && info.canTrade) {
+        setRealBalance(info.freeBalanceUsdt);
+        setBrokerStatus({ connected: true, source: 'BINANCE', lastUpdated: Date.now() });
+      } else {
+        setRealBalance(0);
+        setBrokerStatus({ connected: false, source: 'NONE', lastUpdated: Date.now(), error: info.error || 'Broker non connecté : ajoutez vos clés API Binance (Paramètres).' });
+      }
+    } catch (e: any) {
+      setRealBalance(0);
+      setBrokerStatus({ connected: false, source: 'NONE', lastUpdated: Date.now(), error: e?.message || 'Broker injoignable' });
+    }
+  };
+
+  const addDemoFunds = (amount: number): boolean => {
+    if (typeof amount !== 'number' || !isFinite(amount) || amount <= 0 || amount > 1000000) return false;
+    setDemoBalance(prev => parseFloat((prev + amount).toFixed(2)));
+    return true;
+  };
+
+  // Mode RÉEL : le solde vient du broker et se rafraîchit toutes les 30 s
+  useEffect(() => {
+    if (tradingMode !== 'REAL') return;
+    refreshBrokerBalance();
+    const id = setInterval(refreshBrokerBalance, 30000);
+    return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tradingMode]);
   const [reserveVault, setReserveVault] = useState<number>(0);
   const [reserveVaultSol, setReserveVaultSol] = useState<number>(0);
   const [activePositions, setActivePositions] = useState<Position[]>([]);
@@ -36,6 +86,8 @@ export function AppContextProvider({ children }: { children: React.ReactNode }) 
   const isInitialized = useRef(false);
   // Track last synced state string to break Firestore feedback loops
   const lastStateHashRef = useRef<string>('');
+  // Version logique de l'état local : un snapshot Firestore plus ancien ne doit JAMAIS écraser le solde/positions locaux
+  const localUpdatedAtRef = useRef<number>(0);
 
   const recentlyClosedIdsRef = useRef<Set<string>>(new Set());
   const closedPositionsRef = useRef<ClosedPosition[]>([]);
@@ -83,8 +135,10 @@ export function AppContextProvider({ children }: { children: React.ReactNode }) 
       const learnings = localStorage.getItem('trade_learnings');
       const logs = localStorage.getItem('trade_logs');
 
-      if (mode === 'REAL' || mode === 'DEMO') setTradingMode(mode);
-      if (bal && !isNaN(parseFloat(bal))) setBalance(parseFloat(bal));
+      const storedTs = parseInt(localStorage.getItem('trade_updated_at') || '0', 10);
+      if (!isNaN(storedTs)) localUpdatedAtRef.current = storedTs;
+      if (mode === 'DEMO') setTradingMode(mode);
+      if (bal && !isNaN(parseFloat(bal)) && parseFloat(bal) >= 0) setDemoBalance(parseFloat(bal));
       if (vault && !isNaN(parseFloat(vault))) setReserveVault(parseFloat(vault));
       if (vaultSol && !isNaN(parseFloat(vaultSol))) setReserveVaultSol(parseFloat(vaultSol));
       if (closed) { 
@@ -258,6 +312,15 @@ export function AppContextProvider({ children }: { children: React.ReactNode }) 
               return;
             }
             const data = snapshot.data() as Partial<AppState>;
+
+            // Anti-perte d'argent : ignorer tout snapshot distant non strictement plus récent que l'état local
+            // (un snapshot retardé restaurait un ancien solde alors que la position était déjà clôturée/créditée)
+            const remoteTs = typeof data.updatedAt === 'number' ? data.updatedAt : 0;
+            if (remoteTs <= localUpdatedAtRef.current) {
+              return;
+            }
+            localUpdatedAtRef.current = remoteTs;
+            localStorage.setItem('trade_updated_at', String(remoteTs));
             
             const incomingHash = JSON.stringify(data);
             if (incomingHash === lastStateHashRef.current) {
@@ -267,7 +330,7 @@ export function AppContextProvider({ children }: { children: React.ReactNode }) 
             isIncomingSync.current = true;
             lastStateHashRef.current = incomingHash;
             
-            if (data.tradeMode !== undefined && (data.tradeMode === 'REAL' || data.tradeMode === 'DEMO')) {
+            if (false as boolean) {
               setTradingMode(prev => {
                 if (prev === data.tradeMode) return prev;
                 localStorage.setItem('trade_mode', data.tradeMode!);
@@ -276,7 +339,7 @@ export function AppContextProvider({ children }: { children: React.ReactNode }) 
             }
             if (data.balance !== undefined) {
               const val = typeof data.balance === 'number' && !isNaN(data.balance) ? data.balance : (parseFloat(String(data.balance)) || 0);
-              setBalance(prev => {
+              setDemoBalance(prev => {
                 if (prev === val) return prev;
                 localStorage.setItem('trade_balance', val.toString());
                 return val;
@@ -431,7 +494,7 @@ export function AppContextProvider({ children }: { children: React.ReactNode }) 
     // A. Immediate Synchronous LocalStorage Save (0ms)
     try {
       localStorage.setItem('trade_mode', tradingMode);
-      localStorage.setItem('trade_balance', balance.toString());
+      localStorage.setItem('trade_balance', demoBalance.toString());
       localStorage.setItem('trade_reserve_vault', reserveVault.toString());
       localStorage.setItem('trade_reserve_vault_sol', reserveVaultSol.toString());
       localStorage.setItem('trade_positions', JSON.stringify(activePositions));
@@ -446,6 +509,10 @@ export function AppContextProvider({ children }: { children: React.ReactNode }) 
 
     if (isIncomingSync.current) return;
 
+    // Nouvelle version locale (mutation utilisateur / moteur)
+    localUpdatedAtRef.current = Math.max(Date.now(), localUpdatedAtRef.current + 1);
+    try { localStorage.setItem('trade_updated_at', String(localUpdatedAtRef.current)); } catch (_) {}
+
     // B. Debounced Firestore Remote Save
     const timer = setTimeout(() => {
       try {
@@ -457,7 +524,7 @@ export function AppContextProvider({ children }: { children: React.ReactNode }) 
 
         const currentStateObj: AppState = {
           tradeMode: tradingMode,
-          balance,
+          balance: demoBalance,
           reserveVault,
           reserveVaultSol,
           positions: activePositions,
@@ -466,7 +533,8 @@ export function AppContextProvider({ children }: { children: React.ReactNode }) 
           transactions,
           botLearnings,
           botLogs,
-          notificationSettings: parsedNotif
+          notificationSettings: parsedNotif,
+          updatedAt: localUpdatedAtRef.current
         };
 
         const currentStateHash = JSON.stringify(currentStateObj);
@@ -480,10 +548,10 @@ export function AppContextProvider({ children }: { children: React.ReactNode }) 
     }, 600);
 
     return () => clearTimeout(timer);
-  }, [tradingMode, balance, reserveVault, reserveVaultSol, activePositions, closedPositions, bots, transactions, botLearnings, botLogs]);
+  }, [tradingMode, demoBalance, reserveVault, reserveVaultSol, activePositions, closedPositions, bots, transactions, botLearnings, botLogs]);
 
   const resetDemoData = () => {
-    setBalance(10000);
+    setDemoBalance(10000);
     setReserveVault(0);
     setActivePositions(prev => (Array.isArray(prev) ? prev : []).filter(p => isRealOnChainPosition(p)));
     setClosedPositions(prev => (Array.isArray(prev) ? prev : []).filter(c => isRealOnChainPosition(c)));
@@ -497,6 +565,9 @@ export function AppContextProvider({ children }: { children: React.ReactNode }) 
       setTradingMode,
       balance,
       setBalance,
+      brokerStatus,
+      refreshBrokerBalance,
+      addDemoFunds,
       reserveVault,
       setReserveVault,
       reserveVaultSol,
