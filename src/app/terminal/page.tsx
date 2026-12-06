@@ -6,23 +6,37 @@ import ManualOrderForm from '@/components/trading/ManualOrderForm';
 import MarketRadarAndChart from '@/components/trading/MarketRadarAndChart';
 import PositionDetailsModal from '@/components/trading/PositionDetailsModal';
 import TradingBotsManager from '@/components/trading/TradingBotsManager';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Tabs,TabsContent,TabsList,TabsTrigger } from '@/components/ui/tabs';
+import DEXSwapModal from '@/components/wallet/DEXSwapModal';
+import WalletTokenPortfolio from '@/components/wallet/WalletTokenPortfolio';
 import { useAppState } from '@/context/AppContext';
 import { useTradingEngine } from '@/hooks/useTradingEngine';
-import { Bot, Zap } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import type { SwapToken } from '@/services/dexSwapService';
+import { Bot,Coins,Zap } from 'lucide-react';
+import { useEffect,useState } from 'react';
 
 export default function TradingTerminalPage() {
-  const [activeTab, setActiveTab] = useState<'manual' | 'bots'>('bots');
+  const [activeTab, setActiveTab] = useState<'manual' | 'bots' | 'tokens'>('manual');
   const [isClient, setIsClient] = useState(false);
+
+  // Swap modal state
+  const [isSwapModalOpen, setIsSwapModalOpen] = useState(false);
+  const [swapFromToken, setSwapFromToken] = useState<SwapToken | undefined>(undefined);
+  const [swapToToken, setSwapToToken] = useState<SwapToken | undefined>(undefined);
+
+  const handleOpenSwap = (from?: SwapToken, to?: SwapToken) => {
+    setSwapFromToken(from);
+    setSwapToToken(to);
+    setIsSwapModalOpen(true);
+  };
 
   useEffect(() => {
     setIsClient(true);
     if (typeof window !== 'undefined') {
       const urlParams = new URLSearchParams(window.location.search);
       const tabParam = urlParams.get('tab');
-      if (tabParam === 'manual' || tabParam === 'bots') {
-        setActiveTab(tabParam);
+      if (tabParam === 'tokens' || tabParam === 'manual' || tabParam === 'bots') {
+        setActiveTab(tabParam as any);
       }
     }
   }, []);
@@ -37,6 +51,13 @@ export default function TradingTerminalPage() {
     priceDirections,
     selectedPosition,
     setSelectedPosition,
+    solanaPubKey,
+    solanaBalance,
+    setSolanaBalance,
+    evmBalance,
+    walletChain,
+    isSolanaWalletActive,
+    rpcLatency,
     bots,
     botLogs,
     selectedPair,
@@ -49,7 +70,7 @@ export default function TradingTerminalPage() {
     resetDemoData
   } = useTradingEngine();
 
-  const { setTradingMode } = useAppState();
+  const { setTradingMode, reserveVault } = useAppState();
 
   const handleResetDemo = () => {
     const confirmMsg =
@@ -80,38 +101,43 @@ export default function TradingTerminalPage() {
     );
   }
 
-  const runningBotsCount = (bots || []).filter(
-    b => b.status === 'RUNNING' && (b.mode === 'REAL' ? 'REAL' : 'DEMO') === tradingMode
-  ).length;
-
   return (
     <div className="w-full max-w-full space-y-6 text-white px-1 sm:px-2" suppressHydrationWarning>
+      {/* Page Header */}
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 border-b border-white/10 pb-5">
         <div className="space-y-1">
           <div className="flex items-center gap-2.5 flex-wrap">
             <h1 className="text-2xl sm:text-3xl lg:text-4xl font-black tracking-tight font-headline text-white">
-              Terminal Quantitatif
+              Terminal de Trading Algorithmique
             </h1>
             <span className="px-2.5 py-1 rounded-lg bg-[#c2ff0c]/15 text-[#c2ff0c] border border-[#c2ff0c]/30 text-[10px] font-extrabold uppercase font-headline flex items-center gap-1.5 shadow-[0_0_12px_rgba(194,255,12,0.2)]">
               <span className="h-1.5 w-1.5 rounded-full bg-[#c2ff0c] animate-ping" />
-              Marché Réel 24/7
+              Live 24/7
             </span>
           </div>
           <p className="text-xs sm:text-sm text-slate-300 font-medium font-body">
-            Graphiques TradingView temps réel, robots quantitatifs EMA/ATR et exécution MT5 / Binance.
+            Gérez vos ordres manuellement, supervisez vos robots IA ou convertissez vos tokens en USD en bloc.
           </p>
         </div>
       </div>
 
+      {/* Header Stats Bar */}
       <PortfolioStatsHeader
         tradingMode={tradingMode}
         setTradingMode={setTradingMode}
         balance={balance}
+        reserveVault={reserveVault}
         equity={equity}
         activePositions={activePositions}
+        solanaBalance={solanaBalance}
+        evmBalance={evmBalance}
+        walletChain={walletChain}
+        rpcLatency={rpcLatency}
         handleResetDemo={handleResetDemo}
+        onSelectTab={(tab) => setActiveTab(tab)}
       />
 
+      {/* Active Positions Table */}
       <ActivePositionsTable
         livePrices={livePrices}
         setSelectedPosition={setSelectedPosition}
@@ -119,48 +145,40 @@ export default function TradingTerminalPage() {
         handleCloseAllPositions={handleCloseAllPositions}
       />
 
-      <Tabs value={activeTab} onValueChange={(val) => setActiveTab(val as 'manual' | 'bots')} className="w-full">
+      {/* Navigation Tabs */}
+      <Tabs value={activeTab} onValueChange={(val) => setActiveTab(val as any)} className="w-full">
         <TabsList className="flex w-full bg-[#120a1c]/95 border border-white/15 p-2 rounded-2xl gap-2 h-auto mb-6 overflow-x-auto no-scrollbar scrollbar-none snap-x whitespace-nowrap backdrop-blur-2xl shadow-2xl">
+          <TabsTrigger
+            value="manual"
+            className="flex-1 min-w-[170px] sm:min-w-0 py-3 px-4 text-xs font-black uppercase rounded-xl transition-all duration-300 font-headline data-[state=active]:bg-gradient-to-r data-[state=active]:from-amber-500/30 data-[state=active]:to-amber-600/20 data-[state=active]:text-amber-300 data-[state=active]:border data-[state=active]:border-amber-500/50 data-[state=active]:shadow-[0_0_20px_rgba(245,158,11,0.3)] text-slate-300 hover:text-white snap-start active:scale-95 cursor-pointer flex items-center justify-center gap-2"
+          >
+            <Zap className="h-4 w-4 text-amber-400" />
+            <span>Trading Manuel & Analyse</span>
+          </TabsTrigger>
+
           <TabsTrigger
             value="bots"
             className="flex-1 min-w-[180px] sm:min-w-0 py-3 px-4 text-xs font-black uppercase rounded-xl transition-all duration-300 font-headline data-[state=active]:bg-gradient-to-r data-[state=active]:from-[#c2ff0c]/25 data-[state=active]:to-[#c2ff0c]/10 data-[state=active]:text-[#c2ff0c] data-[state=active]:border data-[state=active]:border-[#c2ff0c]/50 data-[state=active]:shadow-[0_0_20px_rgba(194,255,12,0.3)] text-slate-300 hover:text-white snap-start active:scale-95 cursor-pointer flex items-center justify-center gap-2"
           >
             <Bot className="h-4 w-4 text-[#c2ff0c]" />
             <span>Bots IA & Stratégies</span>
-            {runningBotsCount > 0 && (
+            {(bots || []).filter(b => b.status === 'RUNNING' && (b.mode === 'REAL' ? 'REAL' : 'DEMO') === tradingMode).length > 0 && (
               <span className="bg-[#c2ff0c] text-black font-black text-[10px] px-2 py-0.5 rounded-full shadow-[0_0_10px_rgba(194,255,12,0.8)] leading-none ml-1">
-                {runningBotsCount} Actif{runningBotsCount > 1 ? 's' : ''}
+                {(bots || []).filter(b => b.status === 'RUNNING' && (b.mode === 'REAL' ? 'REAL' : 'DEMO') === tradingMode).length} Actif{(bots || []).filter(b => b.status === 'RUNNING' && (b.mode === 'REAL' ? 'REAL' : 'DEMO') === tradingMode).length > 1 ? 's' : ''}
               </span>
             )}
           </TabsTrigger>
 
           <TabsTrigger
-            value="manual"
-            className="flex-1 min-w-[170px] sm:min-w-0 py-3 px-4 text-xs font-black uppercase rounded-xl transition-all duration-300 font-headline data-[state=active]:bg-gradient-to-r data-[state=active]:from-amber-500/30 data-[state=active]:to-amber-600/20 data-[state=active]:text-amber-300 data-[state=active]:border data-[state=active]:border-amber-500/50 data-[state=active]:shadow-[0_0_20px_rgba(245,158,11,0.3)] text-slate-300 hover:text-white snap-start active:scale-95 cursor-pointer flex items-center justify-center gap-2"
+            value="tokens"
+            className="flex-1 min-w-[170px] sm:min-w-0 py-3 px-4 text-xs font-black uppercase rounded-xl transition-all duration-300 font-headline data-[state=active]:bg-gradient-to-r data-[state=active]:from-purple-600/35 data-[state=active]:to-purple-800/20 data-[state=active]:text-purple-200 data-[state=active]:border data-[state=active]:border-purple-400/50 data-[state=active]:shadow-[0_0_20px_rgba(168,85,247,0.35)] text-slate-300 hover:text-white flex items-center justify-center gap-2 snap-start active:scale-95 cursor-pointer"
           >
-            <Zap className="h-4 w-4 text-amber-400" />
-            <span>Trading Manuel & Graphique</span>
+            <Coins className="h-4 w-4 text-purple-400" />
+            <span>Mes Tokens & Swap DEX</span>
           </TabsTrigger>
         </TabsList>
 
-        <TabsContent value="bots" className="m-0 focus-visible:outline-none space-y-6">
-          <MarketRadarAndChart
-            selectedPair={selectedPair}
-            setSelectedPair={setSelectedPair}
-            livePrices={livePrices}
-            priceDirections={priceDirections}
-            botLogs={botLogs}
-            bots={bots}
-          />
-
-          <TradingBotsManager
-            addBotLog={addBotLog}
-            handleToggleBot={handleToggleBot}
-            handleDeleteBot={handleDeleteBot}
-            livePrices={livePrices}
-          />
-        </TabsContent>
-
+        {/* Tab 1: Manual Trading & Analysis */}
         <TabsContent value="manual" className="m-0 focus-visible:outline-none">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             <div className="lg:col-span-7">
@@ -178,6 +196,9 @@ export default function TradingTerminalPage() {
               <ManualOrderForm
                 livePrices={livePrices}
                 priceDirections={priceDirections}
+                solanaBalance={solanaBalance}
+                solanaPubKey={solanaPubKey}
+                isSolanaWalletActive={isSolanaWalletActive}
                 addBotLog={addBotLog}
                 selectedPair={selectedPair}
                 setSelectedPair={setSelectedPair}
@@ -185,8 +206,42 @@ export default function TradingTerminalPage() {
             </div>
           </div>
         </TabsContent>
+
+        {/* Tab 2: Automatic Bots & Intelligence */}
+        <TabsContent value="bots" className="m-0 focus-visible:outline-none space-y-6">
+          <MarketRadarAndChart
+            selectedPair={selectedPair}
+            setSelectedPair={setSelectedPair}
+            livePrices={livePrices}
+            priceDirections={priceDirections}
+            botLogs={botLogs}
+            bots={bots}
+          />
+
+          <TradingBotsManager
+            solanaBalance={solanaBalance}
+            setSolanaBalance={setSolanaBalance}
+            isSolanaWalletActive={isSolanaWalletActive}
+            addBotLog={addBotLog}
+            handleToggleBot={handleToggleBot}
+            handleDeleteBot={handleDeleteBot}
+            livePrices={livePrices}
+          />
+        </TabsContent>
+
+        {/* Tab 3: Wallet Tokens & Bulk Sell */}
+        <TabsContent value="tokens" className="m-0 focus-visible:outline-none">
+          <WalletTokenPortfolio
+            solanaPubKey={solanaPubKey}
+            solanaBalance={solanaBalance}
+            evmBalance={evmBalance}
+            walletChain={walletChain}
+            onOpenSwap={handleOpenSwap}
+          />
+        </TabsContent>
       </Tabs>
 
+      {/* Position Details Modal */}
       {selectedPosition && (
         <PositionDetailsModal
           position={selectedPosition}
@@ -195,6 +250,15 @@ export default function TradingTerminalPage() {
           handleClosePosition={handleClosePosition}
         />
       )}
+
+      {/* DEX Swap Modal */}
+      <DEXSwapModal
+        isOpen={isSwapModalOpen}
+        onClose={() => setIsSwapModalOpen(false)}
+        initialFromToken={swapFromToken}
+        initialToToken={swapToToken}
+      />
     </div>
   );
 }
+
