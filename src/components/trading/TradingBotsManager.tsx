@@ -13,7 +13,6 @@ import {
 import { useAppState } from '@/context/AppContext';
 import { saveBotLearnings } from '@/lib/firebase';
 import { cn,formatSmartPnl,isRealOnChainPosition } from '@/lib/utils';
-import { getExplorerTxUrl } from '@/utils/explorerLinks';
 import {
   Bot,
   FileSpreadsheet,
@@ -53,9 +52,6 @@ const currencyPairs = [
 ];
 
 interface TradingBotsManagerProps {
-  solanaBalance: number | null;
-  setSolanaBalance: React.Dispatch<React.SetStateAction<number | null>>;
-  isSolanaWalletActive: boolean;
   addBotLog: (botId: string, botName: string, message: string, type: 'info' | 'trade' | 'error') => void;
   handleToggleBot: (botId: string) => void;
   handleDeleteBot: (botId: string) => void;
@@ -63,8 +59,6 @@ interface TradingBotsManagerProps {
 }
 
 export default function TradingBotsManager({
-  solanaBalance,
-  isSolanaWalletActive,
   addBotLog,
   handleToggleBot,
   handleDeleteBot,
@@ -72,8 +66,6 @@ export default function TradingBotsManager({
   const { 
     tradingMode, 
     balance, 
-    reserveVault,
-    reserveVaultSol,
     bots, 
     setBots, 
     botLogs, 
@@ -85,9 +77,7 @@ export default function TradingBotsManager({
   } = useAppState();
 
   const isReal = tradingMode === 'REAL';
-  const rawBalance = isReal ? (solanaBalance || 0) : balance;
-  const currentReserveVault = isReal ? (Number(reserveVaultSol) || 0) : (Number(reserveVault) || 0);
-  const allocatableBalance = Math.max(0, rawBalance - currentReserveVault);
+  const allocatableBalance = Math.max(0, balance);
 
   // Contrôles Globaux des Robots
   const handleStartAllBots = () => {
@@ -180,46 +170,30 @@ export default function TradingBotsManager({
     | 'SuperTrend Momentum'
     | 'VWAP Breakout'
     | 'AI Autopilot (Machine à Cash)'
-    | 'Pump.fun Sniper Bot'
     | 'MT5 Smart Money (SMC) & Order Block Sniper'
     | 'MT5 Triple Confluence Pro (Multi-Timeframe)'
     | 'MT5 London/NY Session Liquidity Breakout'
   >('AI Autopilot (Machine à Cash)');
   const [botTimeframe] = useState<string>('15');
   const [botRiskProfile] = useState<'CONSERVATIVE' | 'MODERATE' | 'AGGRESSIVE'>('MODERATE');
-  const [pumpSniperMode] = useState<'PRECOCE' | 'MOMENTUM' | 'RAYDIUM'>('PRECOCE');
-  const [priorityFee] = useState<number>(0.005);
   const [botCustomRules, setBotCustomRules] = useState<string>('');
 
   const handleStartBot = (e: React.FormEvent) => {
     e.preventDefault();
-    const minReq = tradingMode === 'REAL' ? 0.001 : 1;
+    const minReq = 1;
 
-    if (tradingMode === 'REAL') {
-      if (solanaBalance === null || allocatableBalance < minReq) {
-        alert(`Solde SOL disponible insuffisant (${allocatableBalance.toFixed(3)} SOL, minimum requis: ${minReq} SOL).`);
-        return;
-      }
-    } else {
-      if (allocatableBalance < minReq) {
-        alert(`Capital disponible insuffisant ($${allocatableBalance.toFixed(2)}). Le coffre-fort ($${currentReserveVault.toFixed(2)}) est intouchable et protégé.`);
-        return;
-      }
+    if (allocatableBalance < minReq) {
+      alert(`Capital disponible insuffisant ($${allocatableBalance.toFixed(2)}).`);
+      return;
     }
 
-    const botCapital = tradingMode === 'REAL'
-      ? parseFloat(Math.min(0.5, allocatableBalance).toFixed(4))
-      : parseFloat(Math.min(1000, allocatableBalance).toFixed(2));
+    const botCapital = parseFloat(Math.min(1000, allocatableBalance).toFixed(2));
 
     const newBot = {
       id: 'bot_' + Math.random().toString(36).substring(2, 9),
-      pair: botStrategy === 'AI Autopilot (Machine à Cash)' 
-        ? 'ALL' 
-        : botStrategy === 'Pump.fun Sniper Bot'
-          ? 'SOL:MEME'
-          : botPair,
+      pair: botStrategy === 'AI Autopilot (Machine à Cash)' ? 'ALL' : botPair,
       strategy: botStrategy,
-      timeframe: botStrategy === 'Pump.fun Sniper Bot' ? '0' : botTimeframe,
+      timeframe: botTimeframe,
       capital: botCapital,
       status: 'RUNNING' as const,
       createdAt: Date.now(),
@@ -229,8 +203,6 @@ export default function TradingBotsManager({
       netProfit: 0,
       selectivityMultiplier: 1.0,
       riskProfile: botStrategy === 'AI Autopilot (Machine à Cash)' ? botRiskProfile : undefined,
-      pumpMode: botStrategy === 'Pump.fun Sniper Bot' ? pumpSniperMode : undefined,
-      priorityFee: botStrategy === 'Pump.fun Sniper Bot' ? priorityFee : undefined,
       mode: tradingMode,
       customRules: botCustomRules || undefined
     };
@@ -241,16 +213,8 @@ export default function TradingBotsManager({
     });
 
     setBotCustomRules('');
-
-    if (tradingMode === 'REAL') {
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new Event('web3_wallet_updated'));
-      }
-      addBotLog(newBot.id, newBot.strategy, `Sniper Bot Solana démarré en réel.`, 'info');
-    } else {
-      const logPair = newBot.pair === 'ALL' ? 'Scan Global' : newBot.pair.replace('FX:', '').replace('-USD', '').replace('=', '');
-      addBotLog(newBot.id, newBot.strategy, `Bot démarré sur ${logPair} (${newBot.timeframe}m).`, 'info');
-    }
+    const logPair = newBot.pair === 'ALL' ? 'Scan Global' : newBot.pair.replace('FX:', '').replace('-USD', '').replace('=', '');
+    addBotLog(newBot.id, newBot.strategy, `Bot démarré sur ${logPair} (${newBot.timeframe}m).`, 'info');
   };
 
   const safeBots = Array.isArray(bots) ? bots : [];
@@ -329,49 +293,33 @@ export default function TradingBotsManager({
                 <SelectValue placeholder="Choisir une stratégie" />
               </SelectTrigger>
               <SelectContent className="bg-[#150f21] border-white/15 text-white">
-                {tradingMode === 'DEMO' ? (
-                  <>
-                    <SelectItem value="AI Autopilot (Machine à Cash)" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
-                      🤖 IA Autopilot (Machine à Cash)
-                    </SelectItem>
-                    <SelectItem value="Pump.fun Sniper Bot" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
-                      🎯 Pump.fun Sniper Bot (Démo Solana)
-                    </SelectItem>
-                    <SelectItem value="SuperTrend Momentum" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
-                      ⚡ SuperTrend Volatility Momentum
-                    </SelectItem>
-                    <SelectItem value="VWAP Breakout" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
-                      📊 VWAP Volume Weighted Breakout
-                    </SelectItem>
-                    <SelectItem value="RSI Pullback" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
-                      📈 RSI Pullback Reversal
-                    </SelectItem>
-                    <SelectItem value="EMA Cross" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
-                      📉 EMA Golden Cross Trend
-                    </SelectItem>
-                  </>
-                ) : (
-                  <>
-                    <SelectItem value="AI Autopilot (Machine à Cash)" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
-                      🤖 IA Autopilot (Machine à Cash) (Réel)
-                    </SelectItem>
-                    <SelectItem value="Pump.fun Sniper Bot" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
-                      🎯 Pump.fun Sniper Bot (Solana Réel)
-                    </SelectItem>
-                    <SelectItem value="SuperTrend Momentum" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
-                      ⚡ SuperTrend Volatility Momentum (Réel)
-                    </SelectItem>
-                    <SelectItem value="VWAP Breakout" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
-                      📊 VWAP Volume Weighted Breakout (Réel)
-                    </SelectItem>
-                    <SelectItem value="RSI Pullback" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
-                      📈 RSI Pullback Reversal (Réel)
-                    </SelectItem>
-                    <SelectItem value="EMA Cross" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
-                      📉 EMA Golden Cross Trend (Réel)
-                    </SelectItem>
-                  </>
-                )}
+                <SelectItem value="AI Autopilot (Machine à Cash)" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
+                  🤖 IA Autopilot (Machine à Cash)
+                </SelectItem>
+                <SelectItem value="MT5 Smart Money (SMC) & Order Block Sniper" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
+                  🏛️ MT5 Smart Money (SMC) & Order Block
+                </SelectItem>
+                <SelectItem value="MT5 Triple Confluence Pro (Multi-Timeframe)" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
+                  🏛️ MT5 Triple Confluence Pro (EMA/Keltner)
+                </SelectItem>
+                <SelectItem value="MT5 London/NY Session Liquidity Breakout" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
+                  🏛️ MT5 London/NY Session Breakout
+                </SelectItem>
+                <SelectItem value="SuperTrend Momentum" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
+                  ⚡ SuperTrend Volatility Momentum
+                </SelectItem>
+                <SelectItem value="VWAP Breakout" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
+                  📊 VWAP Volume Weighted Breakout
+                </SelectItem>
+                <SelectItem value="RSI Pullback" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
+                  📈 RSI Pullback Reversal
+                </SelectItem>
+                <SelectItem value="EMA Cross" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
+                  📉 EMA Golden Cross Trend
+                </SelectItem>
+                <SelectItem value="BB Mean Reversion" className="focus:bg-white/10 focus:text-white cursor-pointer font-semibold text-xs">
+                  🎯 Bollinger Bands Mean Reversion
+                </SelectItem>
               </SelectContent>
             </Select>
           </div>
@@ -384,15 +332,6 @@ export default function TradingBotsManager({
                 </CardTitle>
                 <p className="text-xs text-slate-300 font-medium font-body leading-relaxed">
                   L&apos;IA analyse le marché Forex & Crypto en temps réel pour ouvrir et gérer des positions optimales de manière 100% autonome.
-                </p>
-              </div>
-            ) : botStrategy === 'Pump.fun Sniper Bot' ? (
-              <div className="space-y-1 bg-purple-950/25 border border-purple-500/20 p-3.5 rounded-xl">
-                <CardTitle className="text-sm font-extrabold uppercase tracking-wider text-purple-300 font-headline flex items-center gap-2">
-                  <span>🎯</span> Pump.fun Solana Sniper
-                </CardTitle>
-                <p className="text-xs text-slate-300 font-medium font-body leading-relaxed">
-                  Scanne le Launchpad Solana en temps réel. Achète les nouveaux jetons de bonding curve ayant un momentum social exceptionnel et encaisse les profits rapidement.
                 </p>
               </div>
             ) : botStrategy === 'MT5 Smart Money (SMC) & Order Block Sniper' ? (
@@ -443,11 +382,6 @@ export default function TradingBotsManager({
                 <span className="h-2 w-2 rounded-full bg-[#c2ff0c] animate-pulse mr-2" />
                 Tous les Actifs (Scan Global Continu)
               </div>
-            ) : botStrategy === 'Pump.fun Sniper Bot' ? (
-              <div className="w-full h-11 bg-purple-950/30 border border-purple-500/40 rounded-xl px-4 flex items-center text-xs text-purple-300 font-body font-bold">
-                <span className="h-2 w-2 rounded-full bg-purple-400 animate-pulse mr-2" />
-                Solana Meme Coins Launchpad Stream (Pump.fun)
-              </div>
             ) : (
               <Select value={botPair} onValueChange={setBotPair}>
                 <SelectTrigger className="w-full h-11 bg-black/40 border border-white/15 rounded-xl px-4 text-sm text-white font-bold font-body focus:ring-[#c2ff0c]">
@@ -464,25 +398,13 @@ export default function TradingBotsManager({
             )}
           </div>
 
-          {/* Start Button */}
-          {botStrategy === 'AI Autopilot (Machine à Cash)' ? (
             <Button
               type="submit"
-              className="w-full h-12 bg-[#c2ff0c] hover:bg-[#c2ff0c]/90 text-black font-extrabold text-xs rounded-xl transition-all duration-300 font-headline uppercase tracking-wider mt-2 flex items-center justify-center gap-2 hover:shadow-[0_0_25px_rgba(194,255,12,0.5)] border-none"
+              className="w-full h-12 bg-[#c2ff0c] hover:bg-[#c2ff0c]/90 text-black font-extrabold text-xs rounded-xl transition-all duration-300 font-headline uppercase tracking-wider mt-2 flex items-center justify-center gap-2 hover:shadow-[0_0_25px_rgba(194,255,12,0.5)] border-none cursor-pointer"
             >
               <Play className="h-4 w-4 fill-black text-black" />
-              Activer la Machine à Cash IA
+              Démarrer le Robot Quantitatif
             </Button>
-          ) : (
-            <Button
-              type="submit"
-              disabled={tradingMode === 'REAL' && !isSolanaWalletActive}
-              className="w-full h-12 bg-purple-600 hover:bg-purple-500 disabled:bg-white/10 disabled:text-white/30 text-white font-extrabold text-xs rounded-xl transition-all duration-300 font-headline uppercase tracking-wider mt-2 flex items-center justify-center gap-2 hover:shadow-[0_0_25px_rgba(147,51,234,0.5)] border border-purple-500/40"
-            >
-              <Play className="h-4 w-4 fill-white animate-pulse" />
-              Lancer le Sniper Bot Solana
-            </Button>
-          )}
         </form>
       </Card>
 
@@ -582,9 +504,7 @@ export default function TradingBotsManager({
                     <div className="flex justify-between items-start pr-4">
                       <div>
                         <div className="text-xs font-body font-bold flex items-center gap-1.5">
-                          {b.strategy === 'Pump.fun Sniper Bot' ? (
-                            <span className="text-purple-400 font-bold">🟣 Stream Solana (Pump.fun)</span>
-                          ) : b.pair === 'ALL' ? (
+                          {b.pair === 'ALL' ? (
                             <span className="text-[#c2ff0c] font-bold">🤖 Scan Multi-Actifs</span>
                           ) : (
                             <>
@@ -756,16 +676,6 @@ export default function TradingBotsManager({
                           </span>
                         </div>
                         <p className="text-xs text-white font-body font-medium leading-relaxed">{l.learningEffect}</p>
-                        {l.txHash ? (
-                          <a
-                            href={getExplorerTxUrl((l as any).chain || 'SOL', l.txHash)}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 text-[10px] text-cyan-400 hover:text-cyan-300 underline font-mono mt-1"
-                          >
-                            🔗 Confirmé sur {(l as any).chain?.toUpperCase().includes('BSC') ? 'BscScan' : 'Solscan'}: {l.txHash.slice(0, 10)}...{l.txHash.slice(-6)}
-                          </a>
-                        ) : null}
                       </div>
                       <div className="shrink-0 text-right flex flex-col items-end gap-1.5">
                         <span className="text-xs text-slate-300 font-body block">

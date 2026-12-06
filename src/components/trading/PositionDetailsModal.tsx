@@ -7,8 +7,7 @@ import { useAppState } from '@/context/AppContext';
 import { resolveLivePrice } from '@/lib/symbolUtils';
 import { cn,formatSmartPnl,formatSolToUsdAndHtg,formatUsdToHtg,isRealOnChainPosition } from '@/lib/utils';
 import type { Position } from '@/types';
-import { getExplorerTokenUrl,getExplorerTxUrl } from '@/utils/explorerLinks';
-import { Check,ExternalLink,Scissors,Shield,Sliders,X } from 'lucide-react';
+import { Check, Scissors, Shield, Sliders, X } from 'lucide-react';
 import React from 'react';
 
 function formatDisplayPrice(val: number): string {
@@ -32,7 +31,7 @@ export default function PositionDetailsModal({
   livePrices,
   handleClosePosition
 }: PositionDetailsModalProps) {
-  const { activePositions, setActivePositions, setBalance, setReserveVault, setClosedPositions, setBots } = useAppState();
+  const { activePositions, setActivePositions, setBalance, settleTrade, setClosedPositions, setBots } = useAppState();
   const position = React.useMemo(
     () => activePositions.find(p => p.id === initialPosition.id) || initialPosition,
     [activePositions, initialPosition]
@@ -174,22 +173,9 @@ export default function PositionDetailsModal({
     const halfAmount = parseFloat((position.amount * 0.5).toFixed(2));
     const remainingAmount = parseFloat((position.amount - halfAmount).toFixed(2));
     const halfProfit = profit * 0.5;
-    const autoReserveEnabled = typeof window !== 'undefined' ? localStorage.getItem('auto_reserve_10_percent_enabled') !== 'false' : true;
+    const autoReserveEnabled = true;
 
-    if (halfProfit > 0) {
-      const vaultSkim = autoReserveEnabled ? halfProfit * 0.10 : 0;
-      const netProfit = halfProfit - vaultSkim;
-      setBalance(bal => bal + halfAmount + netProfit);
-      if (vaultSkim > 0) {
-        setReserveVault(vault => {
-          const updated = vault + vaultSkim;
-          if (typeof window !== 'undefined') localStorage.setItem('trade_reserve_vault', updated.toString());
-          return updated;
-        });
-      }
-    } else {
-      setBalance(bal => bal + Math.max(0, halfAmount + halfProfit));
-    }
+    settleTrade(halfAmount, halfProfit, (position.mode === 'REAL' ? 'REAL' : 'DEMO'));
 
     const bufferRatio = 0.003;
     const autoBeSl = isProfit
@@ -563,106 +549,6 @@ export default function PositionDetailsModal({
             </span>
           </div>
         </div>
-
-        {/* Dynamic Metadata Section */}
-        {isSol && (
-          <div className="bg-purple-950/10 border border-purple-500/10 p-4 rounded-xl space-y-3">
-            <h4 className="text-xs font-bold uppercase tracking-wider text-purple-300 font-headline">Métadonnées Solana & Pump.fun</h4>
-            
-            {position.bondingCurveProgress !== undefined && (
-              <div className="space-y-1">
-                <div className="flex justify-between text-[10px] font-body text-purple-300/80">
-                  <span>Progression Bonding Curve</span>
-                  <span className="font-bold">{position.bondingCurveProgress.toFixed(1)}%</span>
-                </div>
-                <div className="w-full bg-purple-950/40 rounded-full h-1.5 overflow-hidden">
-                  <div
-                    className="bg-purple-500 h-1.5 rounded-full transition-all duration-500"
-                    style={{ width: `${position.bondingCurveProgress}%` }}
-                  />
-                </div>
-              </div>
-            )}
-
-            <div className="grid grid-cols-2 gap-3 text-[10px] font-body text-purple-300/70 pt-1">
-              <div>
-                <span className="block text-[8px] text-white/30 uppercase font-headline">Activité Sociale</span>
-                <span className="font-bold text-white">{position.replyCount ?? 0} réponses</span>
-              </div>
-              <div>
-                <span className="block text-[8px] text-white/30 uppercase font-headline">Filtre IA Sniper</span>
-                <span className="font-bold text-[#c2ff0c]">Validé (14 Critères)</span>
-              </div>
-            </div>
-
-            <div className="p-3 bg-black/40 border border-purple-500/20 rounded-xl space-y-1.5 font-mono text-[9.5px]">
-              <div className="flex justify-between items-center text-[#c2ff0c] font-headline font-bold text-[10px]">
-                <span>🎯 ÉVALUATION SNIPER 14-POINTS</span>
-                <Badge className="bg-[#c2ff0c]/20 text-[#c2ff0c] border border-[#c2ff0c]/30 text-[8px] px-1.5 py-0">
-                  CONFIRMÉ
-                </Badge>
-              </div>
-              <p className="text-white/70 leading-relaxed">
-                Smart Money: <strong className="text-white">8/10</strong> • Liquidité: <strong className="text-white">7/10</strong> • Meme Score: <strong className="text-white">8.5/10</strong>
-              </p>
-              <p className="text-emerald-400 font-extrabold">
-                ⚡ Objectifs Extrapolés : TP1 (x2) | TP2 (x5) | TP3 (x10) | TP4 (x20) | TP5 (x100)
-              </p>
-            </div>
-
-            {mint && !mint.startsWith('custom_mint') && !mint.startsWith('ukhh') && (
-              <div className="border-t border-purple-500/10 pt-2.5 flex items-center justify-between text-[9px] font-mono text-purple-300/50">
-                <span className="truncate pr-2">CA: {mint}</span>
-                <div className="flex gap-1.5">
-                  <a
-                    href={`https://pump.fun/${mint}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/20 hover:bg-purple-500/30 transition-all font-semibold font-body"
-                  >
-                    Pump.fun
-                  </a>
-                  <a
-                    href={getExplorerTokenUrl(posChain, mint)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/20 hover:bg-purple-500/30 transition-all font-semibold font-body flex items-center gap-1"
-                  >
-                    <ExternalLink className="h-2.5 w-2.5" />
-                    {posChain === 'SOL' ? 'Solscan Token' : 'BscScan Token'}
-                  </a>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* On-Chain Transaction Verification Section */}
-        {position.txHash && (
-          <div className="bg-purple-950/20 border border-purple-500/30 p-3.5 rounded-xl space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-[10px] font-bold uppercase text-purple-300 font-headline flex items-center gap-1.5">
-                <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-                Preuve d&apos;Exécution On-Chain ({posChain === 'SOL' ? 'Solana / Solscan' : 'BSC / BscScan'})
-              </span>
-              <Badge className="bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-[9px] font-bold">
-                100% Vérifiable
-              </Badge>
-            </div>
-            <div className="flex items-center justify-between text-xs font-mono bg-black/40 p-2.5 rounded-lg border border-white/10 gap-2">
-              <span className="text-white/60 truncate">Hash: {position.txHash}</span>
-              <a
-                href={getExplorerTxUrl(posChain, position.txHash)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="shrink-0 px-2.5 py-1 rounded-lg bg-purple-600 hover:bg-purple-500 text-white font-bold text-[10px] flex items-center gap-1 transition-all shadow-sm"
-              >
-                <ExternalLink className="h-3 w-3" />
-                Voir sur {posChain === 'SOL' ? 'Solscan' : 'BscScan'}
-              </a>
-            </div>
-          </div>
-        )}
 
         {/* Close Error Banner */}
         {closeError && (
