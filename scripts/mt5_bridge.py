@@ -4,10 +4,12 @@ Provides high-performance REST endpoints for algorithmic trading execution.
 Integrates with local MT5 Terminal or falls back gracefully in headless CI environments.
 """
 
+import os
 import sys
 import logging
 from typing import Optional, List, Dict, Any
-from fastapi import FastAPI, HTTPException, status
+from fastapi import FastAPI, HTTPException, Request, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 # Setup logging
@@ -18,8 +20,20 @@ logger = logging.getLogger("mt5_bridge")
 app = FastAPI(
     title="AlgoTrade MT5 Bridge",
     description="High-frequency, low-latency execution gateway for MetaTrader 5",
-    version="1.0.0"
+    version="1.1.0"
 )
+
+MT5_BRIDGE_API_KEY = os.environ.get("MT5_BRIDGE_API_KEY", "").strip()
+
+@app.middleware("http")
+async def verify_api_key(request: Request, call_next):
+    if MT5_BRIDGE_API_KEY and request.url.path != "/health":
+        auth_header = request.headers.get("authorization", "")
+        bearer = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
+        header_key = request.headers.get("x-api-key", "").strip() or request.headers.get("auth-token", "").strip()
+        if bearer != MT5_BRIDGE_API_KEY and header_key != MT5_BRIDGE_API_KEY:
+            return JSONResponse(status_code=401, content={"success": False, "error": "Unauthorized MT5 Bridge API key"})
+    return await call_next(request)
 
 # Attempt MetaTrader5 native library import
 MT5_AVAILABLE = False
@@ -256,6 +270,35 @@ def close_position(req: ClosePositionRequest):
         return {"success": False, "error": "Position ticket not found"}
     except Exception as exc:
         logger.error(f"Error closing position {req.ticket}: {exc}")
+        return {"success": False, "error": str(exc)}
+
+
+@app.post("/modify")
+def modify_order(req: ModifyOrderRequest):
+    """Modifies SL/TP on an open position by ticket."""
+    try:
+        if req.ticket in _sim_positions:
+            _sim_positions[req.ticket]["stopLoss"] = req.stopLoss
+            _sim_positions[req.ticket]["takeProfit"] = req.takeProfit
+            return {"success": True, "ticket": req.ticket}
+
+        if MT5_AVAILABLE and mt5 is not None:
+            pos = mt5.positions_get(ticket=req.ticket)
+            if pos and len(pos) > 0:
+                p = pos[0]
+                request = {
+                    "action": mt5.TRADE_ACTION_SLTP,
+                    "position": req.ticket,
+                    "symbol": p.symbol,
+                    "sl": float(req.stopLoss),
+                    "tp": float(req.takeProfit),
+                }
+                res = mt5.order_send(request)
+                if res and res.retcode == mt5.TRADE_RETCODE_DONE:
+                    return {"success": True, "ticket": req.ticket}
+        return {"success": False, "error": "Position ticket not found or modification rejected"}
+    except Exception as exc:
+        logger.error(f"Error modifying position {req.ticket}: {exc}")
         return {"success": False, "error": str(exc)}
 
 

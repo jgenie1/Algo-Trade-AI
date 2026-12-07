@@ -163,11 +163,175 @@ class SimulatedMT5Bridge implements IMT5Bridge {
   }
 }
 
+/**
+ * Live HTTP Bridge to external MetaTrader 5 sidecar / cloud bridge.
+ * Activated automatically when MT5_BRIDGE_URL is configured in environment variables.
+ * Strictly fail-closed: never fabricates fills if the remote MT5 bridge rejects or times out.
+ */
+class HttpMT5Bridge implements IMT5Bridge {
+  private baseUrl: string;
+  private apiKey: string;
+
+  constructor(baseUrl: string, apiKey: string = '') {
+    this.baseUrl = baseUrl.replace(/\/+$/, '');
+    this.apiKey = apiKey.trim();
+  }
+
+  private headers(): Record<string, string> {
+    const h: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    };
+    if (this.apiKey) {
+      h['Authorization'] = `Bearer ${this.apiKey}`;
+      h['X-API-Key'] = this.apiKey;
+      h['auth-token'] = this.apiKey;
+    }
+    return h;
+  }
+
+  async connect(): Promise<boolean> {
+    try {
+      const res = await fetch(`${this.baseUrl}/health`, {
+        headers: this.headers(),
+        cache: 'no-store',
+        signal: AbortSignal.timeout(6000),
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  async getAccountInfo(): Promise<MT5AccountInfo> {
+    const res = await fetch(`${this.baseUrl}/account`, {
+      headers: this.headers(),
+      cache: 'no-store',
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) {
+      throw new Error(`MT5 Bridge /account failed (HTTP ${res.status})`);
+    }
+    const data = await res.json();
+    return {
+      balance: Number(data.balance ?? 0),
+      equity: Number(data.equity ?? data.balance ?? 0),
+      margin: Number(data.margin ?? 0),
+      freeMargin: Number(data.freeMargin ?? data.free_margin ?? 0),
+      connected: Boolean(data.connected ?? true),
+      isSimulated: Boolean(data.isSimulated ?? false),
+      currency: data.currency || 'USD',
+    };
+  }
+
+  async placeOrder(order: MT5OrderRequest): Promise<MT5OrderResult> {
+    if (!order.symbol || !order.lots || order.lots <= 0) {
+      return { success: false, error: 'Invalid order parameters: symbol and positive lots required' };
+    }
+    try {
+      const res = await fetch(`${this.baseUrl}/order`, {
+        method: 'POST',
+        headers: this.headers(),
+        body: JSON.stringify(order),
+        cache: 'no-store',
+        signal: AbortSignal.timeout(10000),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        return {
+          success: false,
+          error: data.error || data.detail || `MT5 Bridge order rejected (HTTP ${res.status})`,
+          isSimulated: false,
+        };
+      }
+      return {
+        success: true,
+        ticket: Number(data.ticket),
+        price: Number(data.price ?? order.price ?? 0),
+        lots: Number(data.lots ?? order.lots),
+        isSimulated: Boolean(data.isSimulated ?? false),
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        error: `MT5 Bridge unreachable: ${err?.message || 'network error'}`,
+        isSimulated: false,
+      };
+    }
+  }
+
+  async closePosition(ticket: number): Promise<boolean> {
+    try {
+      const res = await fetch(`${this.baseUrl}/close`, {
+        method: 'POST',
+        headers: this.headers(),
+        body: JSON.stringify({ ticket }),
+        cache: 'no-store',
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!res.ok) return false;
+      const data = await res.json().catch(() => ({}));
+      return Boolean(data.success);
+    } catch {
+      return false;
+    }
+  }
+
+  async getOpenPositions(): Promise<MT5Position[]> {
+    const res = await fetch(`${this.baseUrl}/positions`, {
+      headers: this.headers(),
+      cache: 'no-store',
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    const list = Array.isArray(data) ? data : (Array.isArray(data?.positions) ? data.positions : []);
+    return list.map((p: any) => ({
+      ticket: Number(p.ticket),
+      symbol: String(p.symbol),
+      type: p.type === 'SELL' ? 'SELL' : 'BUY',
+      lots: Number(p.lots ?? p.volume ?? 0),
+      openPrice: Number(p.openPrice ?? p.price_open ?? 0),
+      currentPrice: Number(p.currentPrice ?? p.price_current ?? p.openPrice ?? 0),
+      stopLoss: p.stopLoss !== undefined ? Number(p.stopLoss) : undefined,
+      takeProfit: p.takeProfit !== undefined ? Number(p.takeProfit) : undefined,
+      profit: Number(p.profit ?? 0),
+      openTime: Number(p.openTime ?? Date.now()),
+    }));
+  }
+
+  async modifyOrder(ticket: number, stopLoss: number, takeProfit: number): Promise<boolean> {
+    if (stopLoss < 0 || takeProfit < 0) return false;
+    try {
+      const res = await fetch(`${this.baseUrl}/modify`, {
+        method: 'POST',
+        headers: this.headers(),
+        body: JSON.stringify({ ticket, stopLoss, takeProfit }),
+        cache: 'no-store',
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!res.ok) return false;
+      const data = await res.json().catch(() => ({}));
+      return Boolean(data.success);
+    } catch {
+      return false;
+    }
+  }
+}
+
 let bridgeInstance: IMT5Bridge | null = null;
+let bridgeConfigKey = '';
 
 export function getMT5Bridge(): IMT5Bridge {
-  if (!bridgeInstance) {
-    bridgeInstance = new SimulatedMT5Bridge();
+  const url = (typeof process !== 'undefined' ? process.env.MT5_BRIDGE_URL : '') || '';
+  const apiKey = (typeof process !== 'undefined' ? (process.env.MT5_BRIDGE_API_KEY || process.env.MT5_API_KEY) : '') || '';
+  const nextKey = `${url}|${apiKey}`;
+
+  if (!bridgeInstance || bridgeConfigKey !== nextKey) {
+    bridgeConfigKey = nextKey;
+    bridgeInstance = url.trim()
+      ? new HttpMT5Bridge(url.trim(), apiKey)
+      : new SimulatedMT5Bridge();
   }
   return bridgeInstance;
 }

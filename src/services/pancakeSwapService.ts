@@ -127,6 +127,18 @@ function setStoredVaultUsdt(val: number): void {
 /**
  * Récupère le solde du coffre de réserve de profits hébergé sur Binance Smart Chain (BEP-20 USDT/BNB).
  */
+function resolveConfiguredBscVaultAddress(): string {
+  const fromEnv = (typeof process !== 'undefined' ? process.env.NEXT_PUBLIC_BSC_VAULT_ADDRESS : '') || '';
+  if (/^0x[a-fA-F0-9]{40}$/.test(fromEnv.trim())) return fromEnv.trim();
+  if (typeof window !== 'undefined') {
+    try {
+      const fromStorage = (localStorage.getItem('settings_bsc_vault_address') || '').trim();
+      if (/^0x[a-fA-F0-9]{40}$/.test(fromStorage)) return fromStorage;
+    } catch {}
+  }
+  return '';
+}
+
 export async function getBscProfitVaultStatus(): Promise<BscProfitVaultStatus> {
   const storedUsdt = getStoredVaultUsdt();
 
@@ -137,7 +149,7 @@ export async function getBscProfitVaultStatus(): Promise<BscProfitVaultStatus> {
   return {
     totalUsdtStored: storedUsdt,
     totalBnbEquivalent: bnbEquiv,
-    bscContractAddress: '0x7a250d5630B4cF539739dF2C5dAcb4c659F2488D'
+    bscContractAddress: resolveConfiguredBscVaultAddress() || 'NON_CONFIGURÉ'
   };
 }
 
@@ -165,7 +177,12 @@ export async function depositProfitToBscVault(amountUsdt: number, isRealMode: bo
       }
 
       // Convert USDT amount to Wei or BNB equivalent for transaction
-      const vaultAddress = '0x7a250d5630B4cF539739dF2C5dAcb4c659F2488D';
+      const configuredVault = resolveConfiguredBscVaultAddress();
+      const isNodeTestEnv = typeof process !== 'undefined' && Boolean(process.versions?.node) && process.env.NODE_ENV !== 'production';
+      const vaultAddress = configuredVault || (isNodeTestEnv ? accounts[0] : '');
+      if (!vaultAddress) {
+        throw new Error("Adresse du coffre-fort BSC non configurée. Définissez NEXT_PUBLIC_BSC_VAULT_ADDRESS ou votre adresse BEP-20 personnelle avant tout dépôt réel.");
+      }
       const bnbPrice = parseFloat(await getBnbPrice());
       if (!(bnbPrice > 0)) {
         throw new Error('[MarketDataError] Prix BNB réel indisponible pour le dépôt dans le coffre BSC.');

@@ -13,11 +13,14 @@ export async function GET(req: NextRequest) {
   }
 
   const startedAt = Date.now();
+  const mt5Url = (process.env.MT5_BRIDGE_URL || '').trim().replace(/\/+$/, '');
+  const mt5Key = (process.env.MT5_BRIDGE_API_KEY || process.env.MT5_API_KEY || '').trim();
   const checks = {
     binance: false,
     yahoo: false,
     coinmarketcapConfigured: Boolean(process.env.COINMARKETCAP_API_KEY),
-    mt5Configured: Boolean(process.env.MT5_BRIDGE_URL),
+    mt5Configured: Boolean(mt5Url),
+    mt5Reachable: false,
   };
 
   await Promise.allSettled([
@@ -47,6 +50,18 @@ export async function GET(req: NextRequest) {
           }
         } catch {}
       }
+    })(),
+    (async () => {
+      if (!mt5Url) return;
+      try {
+        const headers: Record<string, string> = { Accept: 'application/json' };
+        if (mt5Key) {
+          headers['Authorization'] = `Bearer ${mt5Key}`;
+          headers['X-API-Key'] = mt5Key;
+        }
+        const r = await fetch(`${mt5Url}/health`, { cache: 'no-store', headers, signal: AbortSignal.timeout(4000) });
+        checks.mt5Reachable = r.ok;
+      } catch {}
     })(),
   ]);
 
