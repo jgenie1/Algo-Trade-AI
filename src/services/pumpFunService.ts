@@ -158,7 +158,7 @@ export async function fetchPumpCoin(mint: string): Promise<PumpCoin | null> {
           virtual_sol_reserves: solReserves,
           virtual_token_reserves: tokenReserves,
           total_supply: 1000000000000000,
-          market_cap: p.fdv ? p.fdv / (getRealMarketBasePrice('SOL') || 145) : (solReserves / 1e9) * 1.5,
+          market_cap: p.fdv && getRealMarketBasePrice('SOL') > 0 ? p.fdv / getRealMarketBasePrice('SOL') : (solReserves / 1e9) * 1.5,
           reply_count: 10
         };
       }

@@ -111,7 +111,7 @@ export function evaluateStrategySignal(
 ): StrategySignalResult {
   // Boundary check: empty or single candle
   if (!candles || !Array.isArray(candles) || candles.length < 2) {
-    const fallbackPrice = candles?.[0]?.close || 100;
+    const fallbackPrice = candles?.[0]?.close || 0;
     return {
       signal: 'NEUTRAL',
       entryPrice: fallbackPrice,

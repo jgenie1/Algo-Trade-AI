@@ -34,7 +34,7 @@ export default function ERPRiskTab({
   const [maxPositionSize, setMaxPositionSize] = useState(15); // % of AUM
 
   // Compute metrics
-  const solPriceUsd = getRealMarketBasePrice('SOL') || 145.0;
+  const solPriceUsd = getRealMarketBasePrice('SOL') || 0;
   const openPositionsCount = openPositions.length;
   
   const rawMarginExposed = openPositions.reduce((sum, p) => sum + (p.amount || 0), 0);

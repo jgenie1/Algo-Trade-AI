@@ -33,7 +33,7 @@ export default function SaaSERPPage() {
     });
   }, []);
 
-  const solPriceUsd = getRealMarketBasePrice('SOL') || 145.0;
+  const solPriceUsd = getRealMarketBasePrice('SOL') || 0;
 
   // Mode filtering
   const modePositions = (activePositions || []).filter(p => (isRealOnChainPosition(p) ? 'REAL' : 'DEMO') === tradingMode);

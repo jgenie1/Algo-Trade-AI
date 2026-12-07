@@ -43,7 +43,7 @@ export default function ERPLedgerTab({
   const [searchTerm, setSearchTerm] = useState('');
   const [filterType, setFilterType] = useState<string>('ALL');
 
-  const solPriceUsd = getRealMarketBasePrice('SOL') || 145.0;
+  const solPriceUsd = getRealMarketBasePrice('SOL') || 0;
 
   // Filter transactions
   const filteredTxs = transactions.filter(tx => {

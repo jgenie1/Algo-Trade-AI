@@ -1396,9 +1396,9 @@ export function useTradingEngine() {
                 return ema;
               };
 
-              const ema50Series = getEMA(closes, Math.min(50, closes.length));
+              const ema50Series = getEMA(closes, 50);
               const lastEma50 = ema50Series[ema50Series.length - 1] || lastClose;
-              const ema200Series = getEMA(closes, Math.min(200, closes.length));
+              const ema200Series = getEMA(closes, 200);
               const lastEma200 = ema200Series[ema200Series.length - 1] || lastEma50;
               const isMacroBullish = lastClose >= lastEma200 && lastEma50 >= lastEma200 * 0.995;
               const isMacroBearish = lastClose <= lastEma200 && lastEma50 <= lastEma200 * 1.005;

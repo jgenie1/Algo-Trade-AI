@@ -17,19 +17,15 @@ import {
 export default function VaultGrowthChart() {
   const { balance, reserveVault, reserveVaultSol, tradingMode } = useAppState();
 
-  // Génération d'une courbe d'évolution réaliste sur 7 jours
-  const solPrice = getRealMarketBasePrice('SOL') || 145.5;
+  // Données réelles uniquement (zéro courbe synthétique ou multiplicateur fictif)
+  const solPrice = getRealMarketBasePrice('SOL') || 0;
   const vaultVal = tradingMode === 'REAL' ? (Number(reserveVaultSol) || 0) * solPrice : (Number(reserveVault) || 0);
   const currentTotal = balance + vaultVal;
 
   const data = [
-    { day: 'J-6', Solde: currentTotal * 0.88, CoffreFort: vaultVal * 0.3 },
-    { day: 'J-5', Solde: currentTotal * 0.90, CoffreFort: vaultVal * 0.45 },
-    { day: 'J-4', Solde: currentTotal * 0.93, CoffreFort: vaultVal * 0.60 },
-    { day: 'J-3', Solde: currentTotal * 0.92, CoffreFort: vaultVal * 0.72 },
-    { day: 'J-2', Solde: currentTotal * 0.96, CoffreFort: vaultVal * 0.85 },
-    { day: 'J-1', Solde: currentTotal * 0.98, CoffreFort: vaultVal * 0.92 },
-    { day: 'Aujourd\'hui', Solde: currentTotal, CoffreFort: vaultVal },
+    { day: 'Capital Libre', Solde: balance, CoffreFort: 0 },
+    { day: 'Coffre-Fort', Solde: 0, CoffreFort: vaultVal },
+    { day: 'Total Actuel', Solde: currentTotal, CoffreFort: vaultVal },
   ];
 
   return (

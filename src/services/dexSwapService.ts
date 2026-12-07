@@ -169,10 +169,10 @@ export async function fetchWalletTokenBalances(
   const nativeSymbol = activeChain === 'BSC' ? 'BNB' : activeChain === 'ETH' ? 'ETH' : 'SOL';
   const nativeName = activeChain === 'BSC' ? 'BNB Native' : activeChain === 'ETH' ? 'Ethereum Native' : 'Solana Native';
   const nativePrice = activeChain === 'BSC'
-    ? (getRealMarketBasePrice('BNB') || 580.0)
+    ? (getRealMarketBasePrice('BNB') || 0)
     : activeChain === 'ETH'
-      ? (getRealMarketBasePrice('ETH') || 3250.0)
-      : (getRealMarketBasePrice('SOL') || 145.5);
+      ? (getRealMarketBasePrice('ETH') || 0)
+      : (getRealMarketBasePrice('SOL') || 0);
   const nativeLogo = activeChain === 'BSC'
     ? 'https://assets.coingecko.com/coins/images/825/small/bnb-icon2_2x.png'
     : activeChain === 'ETH'
