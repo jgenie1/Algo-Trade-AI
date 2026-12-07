@@ -329,7 +329,12 @@ export function formatSmartPnl(value: number | undefined | null, isSol: boolean 
  * 2. Must possess an authentic, verified on-chain transaction hash (txHash length >= 32, without mock/demo/paper prefix).
  */
 export function isRealOnChainPosition(p: any): boolean {
-  return !!p && p.mode === 'REAL';
+  if (!p) return false;
+  const hasValidTx = typeof p.txHash === 'string' &&
+    p.txHash.trim().length >= 32 &&
+    !p.txHash.startsWith('demo_') &&
+    !p.txHash.startsWith('paper_');
+  return p.mode === 'REAL' && hasValidTx;
 }
 
 /**

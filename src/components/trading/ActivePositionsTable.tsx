@@ -14,7 +14,8 @@ import {
 import { useAppState } from '@/context/AppContext';
 import { getDisplayPairLabel,resolveLivePrice } from '@/lib/symbolUtils';
 import { cn,formatSmartPnl,getRealMarketBasePrice,isRealOnChainPosition } from '@/lib/utils';
-import { Activity, Eye } from 'lucide-react';
+import { getExplorerTxUrl } from '@/utils/explorerLinks';
+import { Activity,ExternalLink,Eye } from 'lucide-react';
 import React from 'react';
 
 interface ActivePositionsTableProps {
@@ -22,6 +23,14 @@ interface ActivePositionsTableProps {
   setSelectedPosition: (pos: any) => void;
   handleClosePosition: (pos: any) => void;
   handleCloseAllPositions?: (targetMode?: 'DEMO' | 'REAL') => void;
+}
+
+function getPositionChain(pos: any): 'SOL' | 'BSC' {
+  if (pos?.chain) {
+    return pos.chain.toUpperCase().includes('BSC') ? 'BSC' : 'SOL';
+  }
+  if (pos?.pair?.startsWith('BSC:')) return 'BSC';
+  return 'SOL';
 }
 
 function formatDisplayPrice(val: number): string {
@@ -38,7 +47,7 @@ export default function ActivePositionsTable({
   handleClosePosition,
   handleCloseAllPositions
 }: ActivePositionsTableProps) {
-  const { activePositions, setActivePositions, setBalance, settleTrade, setClosedPositions, setBots, tradingMode, isLoading } = useAppState();
+  const { activePositions, setActivePositions, setBalance, setReserveVault, setClosedPositions, setBots, tradingMode, isLoading } = useAppState();
   const [closingIds, setClosingIds] = React.useState<Record<string, boolean>>({});
   const [isClosingAll, setIsClosingAll] = React.useState(false);
 
@@ -75,10 +84,23 @@ export default function ActivePositionsTable({
     const halfAmount = parseFloat((p.amount * 0.5).toFixed(2));
     const remainingAmount = parseFloat((p.amount - halfAmount).toFixed(2));
     const halfProfit = parseFloat((totalProfitVal * 0.5).toFixed(2));
-    const autoReserveEnabled = true;
+    const autoReserveEnabled = typeof window !== 'undefined' ? localStorage.getItem('auto_reserve_10_percent_enabled') !== 'false' : true;
     const isLong = p.type === 'BUY' || (p.type as string) === 'LONG';
 
-    settleTrade(halfAmount, halfProfit, 'DEMO');
+    if (halfProfit > 0) {
+      const vaultSkim = autoReserveEnabled ? parseFloat((halfProfit * 0.10).toFixed(2)) : 0;
+      const netProfit = parseFloat((halfProfit - vaultSkim).toFixed(2));
+      setBalance(bal => bal + halfAmount + netProfit);
+      if (vaultSkim > 0) {
+        setReserveVault(vault => {
+          const updated = vault + vaultSkim;
+          if (typeof window !== 'undefined') localStorage.setItem('trade_reserve_vault', updated.toString());
+          return updated;
+        });
+      }
+    } else {
+      setBalance(bal => bal + Math.max(0, halfAmount + halfProfit));
+    }
 
     const isMeme = p.pair?.startsWith('SOL:');
     const isForex = p.pair?.startsWith('FX:');
@@ -162,7 +184,7 @@ export default function ActivePositionsTable({
 
   const isSolMode = tradingMode === 'REAL';
 
-  // Calcul du PnL Total En Direct cumulÃ© memoizÃ©
+  // Calcul du PnL Total En Direct cumulé memoizé
   const totalLiveProfit = React.useMemo(() => {
     return filteredPositions.reduce((acc: number, p: any) => {
       const lev = typeof p.leverage === 'number' && !isNaN(p.leverage) ? p.leverage : 1;
@@ -189,8 +211,8 @@ export default function ActivePositionsTable({
     try {
       await handleClosePosition(p);
     } catch (err: any) {
-      const errMsg = err?.message || 'Ã‰chec de la fermeture de la position on-chain.';
-      alert(`[Erreur ClÃ´ture On-Chain] ${errMsg}`);
+      const errMsg = err?.message || 'Échec de la fermeture de la position on-chain.';
+      alert(`[Erreur Clôture On-Chain] ${errMsg}`);
     } finally {
       if (posId) {
         setClosingIds(prev => {
@@ -214,8 +236,8 @@ export default function ActivePositionsTable({
         }
       }
     } catch (err: any) {
-      const errMsg = err?.message || 'Ã‰chec lors de la clÃ´ture globale on-chain.';
-      alert(`[Erreur ClÃ´ture Globale] ${errMsg}`);
+      const errMsg = err?.message || 'Échec lors de la clôture globale on-chain.';
+      alert(`[Erreur Clôture Globale] ${errMsg}`);
     } finally {
       setIsClosingAll(false);
     }
@@ -227,7 +249,7 @@ export default function ActivePositionsTable({
         <CardTitle className="text-base font-extrabold uppercase tracking-wider text-white font-headline flex items-center justify-between flex-wrap gap-3">
           <div className="flex items-center gap-2.5">
             <Activity className="h-5 w-5 text-emerald-400 animate-pulse" />
-            <span>{tradingMode === 'DEMO' ? "Positions Ouvertes DÃ©mo" : "Positions Ouvertes RÃ©elles (SOL)"} ({filteredPositions.length})</span>
+            <span>{tradingMode === 'DEMO' ? "Positions Ouvertes Démo" : "Positions Ouvertes Réelles (SOL)"} ({filteredPositions.length})</span>
           </div>
 
           <div className="flex items-center gap-2">
@@ -269,7 +291,7 @@ export default function ActivePositionsTable({
           </div>
         ) : filteredPositions.length === 0 ? (
           <div className="border border-dashed border-white/15 rounded-xl p-8 text-center text-slate-300 font-body text-sm bg-white/[0.02]">
-            {tradingMode === 'DEMO' ? "Aucune position dÃ©mo ouverte actuellement." : "Aucun snipe SOL actif actuellement."}
+            {tradingMode === 'DEMO' ? "Aucune position démo ouverte actuellement." : "Aucun snipe SOL actif actuellement."}
           </div>
         ) : (
           <div className="space-y-3">
@@ -333,13 +355,25 @@ export default function ActivePositionsTable({
                         )}
                         {isBeLocked && (
                           <span className="bg-emerald-950/60 text-emerald-300 border border-emerald-500/40 text-[10px] font-extrabold px-1.5 py-0.5 rounded flex items-center gap-1 font-mono">
-                            ðŸ›¡ï¸ {p.trailingTier && p.trailingTier >= 4 ? 'RUNNER T4' : p.trailingTier && p.trailingTier >= 2 ? `PALIER T${p.trailingTier}` : 'BE SÃ©curisÃ©'}
+                            🛡️ {p.trailingTier && p.trailingTier >= 4 ? 'RUNNER T4' : p.trailingTier && p.trailingTier >= 2 ? `PALIER T${p.trailingTier}` : 'BE Sécurisé'}
                           </span>
                         )}
                         {p.isAiPatternBoosted && (
-                          <span className="bg-gradient-to-r from-emerald-950/80 to-purple-950/80 text-[#c2ff0c] border border-[#c2ff0c]/40 text-[10px] font-extrabold px-1.5 py-0.5 rounded flex items-center gap-1 font-mono" title={p.aiBoostReason || "Position optimisÃ©e par Apprentissage IA"}>
-                            âš¡ IA BoostÃ©e
+                          <span className="bg-gradient-to-r from-emerald-950/80 to-purple-950/80 text-[#c2ff0c] border border-[#c2ff0c]/40 text-[10px] font-extrabold px-1.5 py-0.5 rounded flex items-center gap-1 font-mono" title={p.aiBoostReason || "Position optimisée par Apprentissage IA"}>
+                            ⚡ IA Boostée
                           </span>
+                        )}
+                        {p.txHash && (
+                          <a
+                            href={getExplorerTxUrl(getPositionChain(p), p.txHash)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={(e) => e.stopPropagation()}
+                            className="inline-flex items-center gap-1 text-[9px] font-mono font-bold text-purple-300 hover:text-purple-200 underline px-1.5 py-0.5 rounded bg-purple-500/10 border border-purple-500/20"
+                          >
+                            <ExternalLink className="h-2.5 w-2.5" />
+                            <span>{getPositionChain(p) === 'SOL' ? 'Solscan' : 'BscScan'} ({p.txHash.slice(0, 4)}...{p.txHash.slice(-4)})</span>
+                          </a>
                         )}
                       </div>
 
@@ -362,7 +396,7 @@ export default function ActivePositionsTable({
                     {/* Dynamic price precision formatting with SL and TP + Progress Bar */}
                     <div className="space-y-2 text-xs font-mono text-slate-300 bg-black/40 p-3 rounded-xl border border-white/10">
                       <div className="grid grid-cols-2 gap-2">
-                        <div>EntrÃ©e: <span className="text-white font-extrabold">{formatDisplayPrice(entry)}</span></div>
+                        <div>Entrée: <span className="text-white font-extrabold">{formatDisplayPrice(entry)}</span></div>
                         <div>Prix Direct: <span className="text-white font-extrabold">{formatDisplayPrice(current)}</span></div>
                         <div>
                           SL: <span className={cn("font-extrabold", isBeLocked ? "text-emerald-400" : "text-rose-400")}>
@@ -391,14 +425,14 @@ export default function ActivePositionsTable({
                         variant="outline"
                         className="flex-1 h-9 bg-white/5 hover:bg-white/10 text-slate-200 border-white/15 text-xs font-headline font-bold rounded-xl flex items-center justify-center gap-1.5"
                       >
-                        <Eye className="h-3.5 w-3.5 text-purple-400" /> DÃ©tails
+                        <Eye className="h-3.5 w-3.5 text-purple-400" /> Détails
                       </Button>
                       {canLockBe && (
                         <Button
                           onClick={(e) => handleQuickBreakEven(p, e)}
                           className="h-9 px-3 bg-emerald-600/30 hover:bg-emerald-600/40 border border-emerald-500/40 text-emerald-200 text-xs font-headline font-bold rounded-xl cursor-pointer"
                         >
-                          ðŸ›¡ï¸ BE
+                          🛡️ BE
                         </Button>
                       )}
                       {isProfit && !isPosReal && amt >= 4 && (p.partialCloseCount || 0) === 0 && (
@@ -406,7 +440,7 @@ export default function ActivePositionsTable({
                           onClick={(e) => handleQuickPartial50(p, current, profit, e)}
                           className="h-9 px-3 bg-amber-500/25 hover:bg-amber-500/40 border border-amber-500/40 text-amber-200 text-xs font-headline font-bold rounded-xl cursor-pointer"
                         >
-                          âœ‚ï¸ 50%
+                          ✂️ 50%
                         </Button>
                       )}
                       <Button
@@ -431,7 +465,7 @@ export default function ActivePositionsTable({
                     <TableHead className="py-3.5 px-4 text-white font-extrabold text-xs uppercase font-headline">Type</TableHead>
                     <TableHead className="py-3.5 px-4 text-white font-extrabold text-xs uppercase font-headline">Levier</TableHead>
                     <TableHead className="py-3.5 px-4 text-white font-extrabold text-xs uppercase font-headline">Taille</TableHead>
-                    <TableHead className="py-3.5 px-4 text-white font-extrabold text-xs uppercase font-headline">Prix EntrÃ©e</TableHead>
+                    <TableHead className="py-3.5 px-4 text-white font-extrabold text-xs uppercase font-headline">Prix Entrée</TableHead>
                     <TableHead className="py-3.5 px-4 text-white font-extrabold text-xs uppercase font-headline">Prix Direct</TableHead>
                     <TableHead className="py-3.5 px-4 text-white font-extrabold text-xs uppercase font-headline">Stop Loss / TP</TableHead>
                     <TableHead className="py-3.5 px-4 text-right text-white font-extrabold text-xs uppercase font-headline">PnL En Direct ({isSolMode ? 'SOL' : 'USD'})</TableHead>
@@ -493,18 +527,31 @@ export default function ActivePositionsTable({
                           )}
                           {(p.partialCloseCount || 0) >= 1 && (
                             <span className="bg-amber-950/70 text-amber-300 border border-amber-500/40 text-[9px] font-extrabold px-1.5 py-0.5 rounded font-mono">
-                              âœ‚ï¸ 50% EncaissÃ©
+                              ✂️ 50% Encaissé
                             </span>
                           )}
                           {isBeLocked && (
                             <span className="bg-emerald-950/70 text-emerald-300 border border-emerald-500/40 text-[9px] font-extrabold px-1.5 py-0.5 rounded font-mono flex items-center gap-1">
-                              ðŸ›¡ï¸ {p.trailingTier && p.trailingTier >= 4 ? 'RUNNER T4' : p.trailingTier && p.trailingTier >= 2 ? `PALIER T${p.trailingTier}` : 'BE'}
+                              🛡️ {p.trailingTier && p.trailingTier >= 4 ? 'RUNNER T4' : p.trailingTier && p.trailingTier >= 2 ? `PALIER T${p.trailingTier}` : 'BE'}
                             </span>
                           )}
                           {p.isAiPatternBoosted && (
-                            <span className="bg-gradient-to-r from-emerald-950/80 to-purple-950/80 text-[#c2ff0c] border border-[#c2ff0c]/40 text-[9px] font-extrabold px-1.5 py-0.5 rounded font-mono flex items-center gap-1" title={p.aiBoostReason || "Position optimisÃ©e par Apprentissage IA"}>
-                              âš¡ IA BoostÃ©e
+                            <span className="bg-gradient-to-r from-emerald-950/80 to-purple-950/80 text-[#c2ff0c] border border-[#c2ff0c]/40 text-[9px] font-extrabold px-1.5 py-0.5 rounded font-mono flex items-center gap-1" title={p.aiBoostReason || "Position optimisée par Apprentissage IA"}>
+                              ⚡ IA Boostée
                             </span>
+                          )}
+                          {p.txHash && (
+                            <a
+                              href={getExplorerTxUrl(getPositionChain(p), p.txHash)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={(e) => e.stopPropagation()}
+                              className="inline-flex items-center gap-1 text-[10px] font-mono font-bold text-purple-400 hover:text-purple-300 hover:underline ml-1"
+                              title={`Voir sur ${getPositionChain(p) === 'SOL' ? 'Solscan' : 'BscScan'}`}
+                            >
+                              <ExternalLink className="h-3 w-3" />
+                              <span>{p.txHash.slice(0, 4)}...{p.txHash.slice(-4)}</span>
+                            </a>
                           )}
                         </TableCell>
                         <TableCell className="py-3.5 px-4">
@@ -521,7 +568,7 @@ export default function ActivePositionsTable({
                             <span className={cn("font-bold whitespace-nowrap", isBeLocked ? "text-emerald-400" : "text-rose-400")}>
                               SL: {formatDisplayPrice(effSl)}
                               {isBeLocked && (
-                                <span className="text-[9px] text-emerald-300/90 ml-1 font-semibold">ðŸ›¡ï¸ Garanti</span>
+                                <span className="text-[9px] text-emerald-300/90 ml-1 font-semibold">🛡️ Garanti</span>
                               )}
                             </span>
                             <span className="text-emerald-400 font-bold whitespace-nowrap">
@@ -564,26 +611,26 @@ export default function ActivePositionsTable({
                               size="sm"
                               className="h-8 px-2.5 bg-white/5 hover:bg-white/15 text-slate-200 border-white/15 text-xs font-bold rounded-lg flex items-center gap-1 cursor-pointer active:scale-95 transition-all"
                             >
-                              <Eye className="h-3.5 w-3.5 text-purple-400" /> DÃ©tails
+                              <Eye className="h-3.5 w-3.5 text-purple-400" /> Détails
                             </Button>
                             {canLockBe && (
                               <Button
                                 onClick={(e) => handleQuickBreakEven(p, e)}
                                 size="sm"
-                                title="Verrouiller le Stop-Loss Ã  Break-Even (+0.3% Ã  +0.5%)"
+                                title="Verrouiller le Stop-Loss à Break-Even (+0.3% à +0.5%)"
                                 className="h-8 px-2 bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold rounded-lg cursor-pointer active:scale-95 transition-all"
                               >
-                                ðŸ›¡ï¸ BE
+                                🛡️ BE
                               </Button>
                             )}
                             {isProfit && !isPosReal && amt >= 4 && (p.partialCloseCount || 0) === 0 && (
                               <Button
                                 onClick={(e) => handleQuickPartial50(p, current, profit, e)}
                                 size="sm"
-                                title="Encaisser 50% du profit immÃ©diatement et laisser courir le reste sans risque"
+                                title="Encaisser 50% du profit immédiatement et laisser courir le reste sans risque"
                                 className="h-8 px-2 bg-amber-500/20 hover:bg-amber-500/35 border border-amber-500/40 text-amber-300 text-[10px] font-bold rounded-lg cursor-pointer active:scale-95 transition-all"
                               >
-                                âœ‚ï¸ 50%
+                                ✂️ 50%
                               </Button>
                             )}
                             <Button

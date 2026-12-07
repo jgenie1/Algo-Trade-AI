@@ -1,11 +1,6 @@
 "use client";
 import { calculateIndicators } from '@/services/technicalAnalysisService';
 import { fetchLiveMarketData } from '@/services/yahooFinanceService';
-import {
-  resolveTradingViewSymbol,
-  resolveTradingViewResolution,
-  resolveTradingViewStudies,
-} from '@/services/tradingViewService';
 import React,{ memo,useEffect,useRef } from 'react';
 
 interface TradingViewWidgetProps {
@@ -15,8 +10,6 @@ interface TradingViewWidgetProps {
   indicators?: string[];
 }
 
-export const formatTradingViewSymbol = resolveTradingViewSymbol;
-
 const TradingViewWidget: React.FC<TradingViewWidgetProps> = ({ 
   symbol = "FX:EURUSD", 
   interval = "15",
@@ -25,43 +18,37 @@ const TradingViewWidget: React.FC<TradingViewWidgetProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const widgetRef = useRef<any>(null);
-  const formattedSymbol = resolveTradingViewSymbol(symbol);
-  const formattedInterval = resolveTradingViewResolution(interval);
 
   useEffect(() => {
-    let isCancelled = false;
-
     const initializeWidget = () => {
-      if (isCancelled || !containerRef.current) return;
-      if (window.TradingView) {
-        // Clear existing widget DOM if reinitializing
-        if (widgetRef.current) {
-          try {
-            if (typeof widgetRef.current.remove === 'function') {
-              widgetRef.current.remove();
-            }
-          } catch (e) {}
-          widgetRef.current = null;
-        }
-        if (containerRef.current) {
-          containerRef.current.innerHTML = '';
-        }
-
+      if (window.TradingView && containerRef.current && !widgetRef.current) {
         // Map indicators to TradingView studies
-        const studies = resolveTradingViewStudies(indicators || ["RSI", "SMA"]);
+        const studies: string[] = [];
+        if (indicators) {
+          // Use @tv-basicstudies namespace to load built-in indicators.
+          // Bare IDs like "RSI" / "BB" are treated as Pine Script IDs and
+          // trigger pine-facade requests that always 404.
+          if (indicators.includes("RSI")) studies.push("RSI@tv-basicstudies");
+          if (indicators.includes("MACD")) studies.push("MACD@tv-basicstudies");
+          if (indicators.includes("Bollinger Bands")) studies.push("BB@tv-basicstudies");
+          if (indicators.includes("EMA")) studies.push("MAExp@tv-basicstudies");
+          if (indicators.includes("SMA")) studies.push("MASimple@tv-basicstudies");
+        } else {
+          studies.push("RSI@tv-basicstudies", "MASimple@tv-basicstudies");
+        }
 
         const widget = new window.TradingView.widget({
           autosize: true,
-          symbol: formattedSymbol,
-          interval: formattedInterval,
+          symbol: symbol,
+          interval: interval,
           timezone: "Etc/UTC",
           theme: "dark",
           style: "1",
           locale: "fr",
-          toolbar_bg: "#150f21",
+          toolbar_bg: "#f1f3f6",
           enable_publishing: false,
           hide_side_toolbar: false,
-          allow_symbol_change: true,
+          allow_symbol_change: false,
           container_id: containerRef.current.id,
           studies: studies,
           withdateranges: true,
@@ -377,22 +364,30 @@ const TradingViewWidget: React.FC<TradingViewWidgetProps> = ({
 
     const currentContainer = containerRef.current;
     return () => {
-      isCancelled = true;
-      if (widgetRef.current) {
-        try {
-          if (currentContainer && document.body.contains(currentContainer)) {
-            if (typeof widgetRef.current.remove === 'function') {
-              widgetRef.current.remove();
+        if (widgetRef.current) {
+            try {
+              if (currentContainer && document.body.contains(currentContainer)) {
+                if (typeof widgetRef.current.remove === 'function') {
+                  widgetRef.current.remove();
+                }
+              }
+              widgetRef.current = null;
+            } catch (e) {
+              console.error("Error removing trading view widget", e);
             }
-          }
-          widgetRef.current = null;
-        } catch (e) {
-          console.error("Error removing trading view widget", e);
         }
-      }
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [formattedSymbol, formattedInterval, indicators?.join(',')]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [indicators?.join(',')]); 
+
+  useEffect(() => {
+      if (widgetRef.current && widgetRef.current.chart) {
+          const chart = widgetRef.current.chart();
+          chart.setSymbol(symbol, () => {
+            chart.setResolution(interval);
+          });
+      }
+  }, [symbol, interval]);
 
   const rawId = React.useId();
   const widgetId = `tradingview_${rawId.replace(/:/g, '')}`;

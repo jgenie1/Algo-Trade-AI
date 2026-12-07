@@ -66,7 +66,6 @@ export default function MarketRadarAndChart({
 
     let isMounted = true;
     const fetchRadarTelemetry = async () => {
-      if (typeof document !== 'undefined' && document.hidden) return;
       setIsRadarLoading(true);
       try {
         const nextMetrics: Record<string, { rsi: number | null; change24h: number | null }> = {};
@@ -98,37 +97,31 @@ export default function MarketRadarAndChart({
           console.warn("Échec du scan 24h ticker Binance:", e);
         }
 
-        // 2. Calcul RSI authentique et variation Forex/Métaux via bougies réelles par lots de 4
+        // 2. Calcul RSI authentique et variation Forex/Métaux via bougies réelles
         const activePairs = currencyPairs.filter(cp => cp.value !== 'ALL');
-        const BATCH_SIZE = 4;
-        for (let i = 0; i < activePairs.length; i += BATCH_SIZE) {
+        for (const cp of activePairs) {
           if (!isMounted) break;
-          const batch = activePairs.slice(i, i + BATCH_SIZE);
-          await Promise.allSettled(
-            batch.map(async (cp) => {
-              try {
-                const candles = await fetchLiveMarketData(cp.value, '15');
-                if (Array.isArray(candles) && candles.length >= 15) {
-                  const ind = calculateIndicators(candles, ['RSI']);
-                  const rsiVal = ind.rsi && ind.rsi.length > 0 ? ind.rsi[ind.rsi.length - 1] : null;
+          try {
+            const candles = await fetchLiveMarketData(cp.value, '15');
+            if (Array.isArray(candles) && candles.length >= 15) {
+              const ind = calculateIndicators(candles, ['RSI']);
+              const rsiVal = ind.rsi && ind.rsi.length > 0 ? ind.rsi[ind.rsi.length - 1] : null;
 
-                  let change24h = nextMetrics[cp.value]?.change24h ?? null;
-                  if (change24h === null && candles.length >= 2) {
-                    const first = candles[0].open;
-                    const last = candles[candles.length - 1].close;
-                    change24h = first > 0 ? parseFloat((((last - first) / first) * 100).toFixed(2)) : 0;
-                  }
-
-                  nextMetrics[cp.value] = {
-                    rsi: rsiVal !== null ? parseFloat(rsiVal.toFixed(1)) : null,
-                    change24h
-                  };
-                }
-              } catch (err) {
-                // Conservation état neutre sans invention de valeur
+              let change24h = nextMetrics[cp.value]?.change24h ?? null;
+              if (change24h === null && candles.length >= 2) {
+                const first = candles[0].open;
+                const last = candles[candles.length - 1].close;
+                change24h = first > 0 ? parseFloat((((last - first) / first) * 100).toFixed(2)) : 0;
               }
-            })
-          );
+
+              nextMetrics[cp.value] = {
+                rsi: rsiVal !== null ? parseFloat(rsiVal.toFixed(1)) : null,
+                change24h
+              };
+            }
+          } catch (err) {
+            // Conservation état neutre sans invention de valeur
+          }
         }
 
         if (isMounted) {
@@ -140,23 +133,10 @@ export default function MarketRadarAndChart({
     };
 
     fetchRadarTelemetry();
-    const interval = setInterval(fetchRadarTelemetry, 45000); // Rafraîchissement périodique toutes les 45s
-
-    const handleVisibilityChange = () => {
-      if (typeof document !== 'undefined' && !document.hidden && isMounted) {
-        fetchRadarTelemetry();
-      }
-    };
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', handleVisibilityChange);
-    }
-
+    const interval = setInterval(fetchRadarTelemetry, 30000); // Rafraîchissement périodique toutes les 30s
     return () => {
       isMounted = false;
       clearInterval(interval);
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', handleVisibilityChange);
-      }
     };
   }, [activeTab]);
 

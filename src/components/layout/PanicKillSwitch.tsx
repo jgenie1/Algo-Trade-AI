@@ -18,7 +18,7 @@ import { useState } from 'react';
 export default function PanicKillSwitch() {
   const { 
     tradingMode,
-    settleTrade,
+    setBalance,
     activePositions, 
     setActivePositions, 
     setClosedPositions, 
@@ -61,7 +61,6 @@ export default function PanicKillSwitch() {
         const pnlVal = pctDiff * margin * lev * (isLong ? 1 : -1);
         const returnedForPos = Math.max(0, margin + pnlVal);
         totalReturnedCapital += returnedForPos;
-        settleTrade(margin, pnlVal, 'DEMO');
         return {
           ...pos,
           closedAt: now,
@@ -73,6 +72,9 @@ export default function PanicKillSwitch() {
         };
       });
 
+      if (totalReturnedCapital > 0) {
+        setBalance(prev => Math.max(0, prev + totalReturnedCapital));
+      }
       if (demoPositionsToClose.length > 0) {
         setClosedPositions(prev => [...demoPositionsToClose, ...prev]);
       }

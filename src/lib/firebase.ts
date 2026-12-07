@@ -1,6 +1,6 @@
 import type { AppState,BotLearning } from '@/types';
 import { getApp,getApps,initializeApp } from 'firebase/app';
-import { doc,initializeFirestore,setDoc,setLogLevel } from 'firebase/firestore';
+import { doc,getDoc,initializeFirestore,setDoc,setLogLevel } from 'firebase/firestore';
 
 const firebaseConfig = {
   apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY || "AIzaSyDR7gRGxRFzRCXP0SB8Z0tPxVNOiJPDGP0",
@@ -62,6 +62,20 @@ export function getActiveUserId(): string {
   return DEFAULT_USER;
 }
 
+export const defaultState: AppState = {
+  tradeMode: 'DEMO',
+  balance: 10000,
+  reserveVault: 0,
+  reserveVaultSol: 0,
+  positions: [],
+  closedPositions: [],
+  bots: [],
+  transactions: [],
+  botLearnings: [],
+  botLogs: [],
+  cexKeys: null,
+  notificationSettings: null
+};
 
 // Recursively strips undefined values (converting to null or removing) to satisfy Firestore serialization requirements
 function sanitizeForFirestore(obj: any): any {
@@ -107,5 +121,19 @@ export async function saveBotLearnings(learnings: BotLearning[], targetUserId?: 
   }
 }
 
+// Fetch state once
+export async function getFullState(targetUserId?: string): Promise<AppState> {
+  try {
+    const userId = targetUserId || getActiveUserId();
+    const docRef = doc(db, 'erp', userId);
+    const snap = await getDoc(docRef);
+    if (snap.exists()) {
+      return { ...defaultState, ...snap.data() } as AppState;
+    }
+  } catch (error) {
+    console.warn("Firebase getDoc failed, using default state:", error);
+  }
+  return defaultState;
+}
 
 export type { AppState };

@@ -1,14 +1,14 @@
 "use client";
 
+import VaultGrowthChart from "@/components/wallet/VaultGrowthChart";
 import { useAppState } from "@/context/AppContext";
-import { cn, formatUsdToHtg } from "@/lib/utils";
-import { exportBotsPerformanceToCSV, exportTransactionsToCSV } from "@/services/exportService";
+import { cn,formatSolToUsdAndHtg,formatUsdToHtg,isRealOnChainPosition } from "@/lib/utils";
+import { exportBotsPerformanceToCSV,exportTransactionsToCSV } from "@/services/exportService";
 import {
   Activity,
   ArrowDownRight,
   ArrowUpRight,
   BarChart2,
-  Brain,
   Clock,
   Download,
   Percent,
@@ -17,7 +17,7 @@ import {
   Trophy,
   Zap
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect,useRef,useState } from "react";
 
 function AnimatedNumber({ value, decimals = 2, prefix = "", suffix = "", className = "" }: {
   value: number; decimals?: number; prefix?: string; suffix?: string; className?: string;
@@ -41,12 +41,13 @@ function AnimatedNumber({ value, decimals = 2, prefix = "", suffix = "", classNa
 }
 
 export default function AnalyticsPage() {
-  const { tradingMode, activePositions, closedPositions, bots, transactions, botLearnings } = useAppState();
+  const { tradingMode, activePositions, closedPositions, bots, transactions } = useAppState();
+  const isReal = tradingMode === "REAL";
   const safeActivePositions = Array.isArray(activePositions) ? activePositions : [];
   const safeClosedPositions = Array.isArray(closedPositions) ? closedPositions : [];
-
-  const filteredActive = safeActivePositions.filter(p => p && (p.mode === 'REAL' ? 'REAL' : 'DEMO') === tradingMode);
-  const filteredClosed = safeClosedPositions.filter(p => p && (p.mode === 'REAL' ? 'REAL' : 'DEMO') === tradingMode);
+  
+  const filteredActive = safeActivePositions.filter(p => p && (isRealOnChainPosition(p) ? 'REAL' : 'DEMO') === tradingMode);
+  const filteredClosed = safeClosedPositions.filter(p => p && (isRealOnChainPosition(p) ? 'REAL' : 'DEMO') === tradingMode);
 
   const winningTrades = filteredClosed.filter(p => p.profit > 0).length;
   const losingTrades = filteredClosed.filter(p => p.profit <= 0).length;
@@ -65,13 +66,14 @@ export default function AnalyticsPage() {
       : avgDurationMs < 3600000 ? `${Math.round(avgDurationMs / 60000)} min`
       : `${(avgDurationMs / 3600000).toFixed(1)}h` : "-";
 
-  const baseVal = 10000;
+  // Base capital for equity curve & drawdown calculation
+  const storedSolBalance = typeof window !== 'undefined' ? parseFloat(localStorage.getItem('trade_solana_balance') || '0') : 0;
+  const baseVal = isReal ? (storedSolBalance > 0 ? storedSolBalance : 1.0) : 10000;
   let peak = baseVal, maxDD = 0, temp = baseVal;
   const pnlData = [baseVal];
   const sortedClosed = [...filteredClosed].sort((a, b) => a.timestamp - b.timestamp);
   for (const p of sortedClosed) {
-    temp += p.profit;
-    pnlData.push(temp);
+    temp += p.profit; pnlData.push(temp);
     if (temp > peak) peak = temp;
     const dd = peak > 0 ? ((peak - temp) / peak) * 100 : 0;
     if (dd > maxDD) maxDD = dd;
@@ -85,7 +87,7 @@ export default function AnalyticsPage() {
 
   const assetCounts: Record<string, number> = {};
   for (const p of [...filteredActive, ...filteredClosed]) {
-    const raw = (p.pair || "").replace("FX:", "").replace("-USD", "").replace("=X", "").replace("=F", "").split(":").pop() || "Unknown";
+    const raw = (p.pair || "").replace("FX:", "").replace("-USD", "").replace("=X", "").replace("=F", "").replace("SOL:", "").split(":").pop() || "Unknown";
     assetCounts[raw] = (assetCounts[raw] || 0) + 1;
   }
   const totalAC = Object.values(assetCounts).reduce((a, b) => a + b, 0) || 1;
@@ -97,7 +99,6 @@ export default function AnalyticsPage() {
   const filteredBots = (bots || []).filter(b => b && (b.mode === 'REAL' ? 'REAL' : 'DEMO') === tradingMode);
   const runningBots = filteredBots.filter(b => b.status === "RUNNING").length;
   const totalBotProfit = filteredBots.reduce((s, b) => s + (b.netProfit || b.pnl || 0), 0);
-  const learnings = Array.isArray(botLearnings) ? botLearnings : [];
 
   const W = 600, H = 180, P = 20, cW = W - P * 2, cH = H - P * 2;
   const minV = Math.min(...pnlData), maxV = Math.max(...pnlData), vR = maxV - minV || 1;
@@ -107,68 +108,52 @@ export default function AnalyticsPage() {
   const barColors = ["#c2ff0c", "#a78bfa", "#22d3ee", "#f59e0b", "#f43f5e"];
 
   const kpi1 = [
-    {
-      label: "Win Rate", icon: <Percent className="h-4 w-4" />, color: "text-emerald-400", bg: "from-emerald-500/10",
+    { label: "Win Rate", icon: <Percent className="h-4 w-4" />, color: "text-emerald-400", bg: "from-emerald-500/10",
       val: <AnimatedNumber value={winRate} decimals={1} suffix="%" className="text-2xl font-extrabold text-emerald-400 font-body" />,
-      sub: `${winningTrades} gagnants · ${losingTrades} perdants`
-    },
-    {
-      label: "Profits Nets", icon: isProfit ? <TrendingUp className="h-4 w-4" /> : <TrendingDown className="h-4 w-4" />,
+      sub: `${winningTrades} gagnants · ${losingTrades} perdants` },
+    { label: "Profits Nets", icon: isProfit ? <TrendingUp className="h-4 w-4" /> : <TrendingDown className="h-4 w-4" />,
       color: isProfit ? "text-[#c2ff0c]" : "text-rose-400", bg: isProfit ? "from-lime-500/10" : "from-rose-500/10",
       val: (
         <div className="flex flex-col">
           <span className={cn("text-2xl font-extrabold font-body", isProfit ? "text-[#c2ff0c]" : "text-rose-400")}>
-            {isProfit ? "+" : ""}{totalGains.toLocaleString("fr-FR", { minimumFractionDigits: 2 })} $
+            {isProfit ? "+" : ""}{isReal ? totalGains.toFixed(3) + " SOL" : totalGains.toLocaleString("fr-FR", { minimumFractionDigits: 2 }) + " $"}
           </span>
           <span className="text-[10px] text-white/50 font-mono font-semibold mt-0.5">
-            ≈ {formatUsdToHtg(totalGains)}
+            {isReal ? formatSolToUsdAndHtg(totalGains).combinedLabel : `≈ ${formatUsdToHtg(totalGains)}`}
           </span>
         </div>
       ),
-      sub: `${totalTrades} transactions fermées`
-    },
-    {
-      label: "Profit Factor", icon: <BarChart2 className="h-4 w-4" />, color: "text-purple-400", bg: "from-purple-500/10",
+      sub: `${totalTrades} transactions fermées` },
+    { label: "Profit Factor", icon: <BarChart2 className="h-4 w-4" />, color: "text-purple-400", bg: "from-purple-500/10",
       val: <AnimatedNumber value={Math.min(profitFactor, 99)} decimals={2} className="text-2xl font-extrabold text-purple-400 font-body" />,
-      sub: "Gains bruts / pertes brutes"
-    },
-    {
-      label: "Max Drawdown", icon: <TrendingDown className="h-4 w-4" />, color: "text-rose-400", bg: "from-rose-500/10",
+      sub: "Gains bruts / pertes bruts" },
+    { label: "Max Drawdown", icon: <TrendingDown className="h-4 w-4" />, color: "text-rose-400", bg: "from-rose-500/10",
       val: <AnimatedNumber value={maxDD} decimals={2} suffix="%" className="text-2xl font-extrabold text-rose-400 font-body" />,
-      sub: "Baisse maximale du capital"
-    },
+      sub: "Baisse maximale du capital" },
   ];
 
   const kpi2 = [
-    {
-      label: "Ratio Sharpe", icon: <Activity className="h-4 w-4" />, color: "text-cyan-400",
+    { label: "Ratio Sharpe", icon: <Activity className="h-4 w-4" />, color: "text-cyan-400", bg: "from-cyan-500/10",
       val: <AnimatedNumber value={sharpe} decimals={2} className="text-xl font-bold font-body text-cyan-400" />,
-      sub: sharpe > 1 ? "Excellente performance ajustée du risque" : "Performance normale"
-    },
-    {
-      label: "Robots Actifs", icon: <Zap className="h-4 w-4" />, color: "text-[#c2ff0c]",
+      sub: sharpe > 1 ? "Excellente performance ajustée du risque" : "Performance normale" },
+    { label: "Robots Actifs", icon: <Zap className="h-4 w-4" />, color: "text-[#c2ff0c]", bg: "from-lime-500/10",
       val: <span className="text-xl font-bold text-[#c2ff0c] font-body">{runningBots} / {filteredBots.length}</span>,
-      sub: `${filteredBots.filter(b => b.status === "STOPPED").length} arrêtés / inactifs`
-    },
-    {
-      label: "Durée Moyenne Trade", icon: <Clock className="h-4 w-4" />, color: "text-[#c2ff0c]",
+      sub: `${filteredBots.filter(b => b.status === "STOPPED").length} arrêtés / inactifs` },
+    { label: "Durée Moyenne Trade", icon: <Clock className="h-4 w-4" />, color: "text-[#c2ff0c]", bg: "from-amber-500/10",
       val: <span className="text-xl font-bold text-[#c2ff0c] font-body">{avgDurationStr}</span>,
-      sub: "Fréquence moyenne des cycles"
-    },
-    {
-      label: "Performance Bots", icon: <Trophy className="h-4 w-4" />, color: "text-[#c2ff0c]",
+      sub: "Fréquence moyenne des cycles" },
+    { label: "Performance Bots", icon: <Trophy className="h-4 w-4" />, color: "text-[#c2ff0c]", bg: "from-purple-500/10",
       val: (
         <div className="flex flex-col">
           <span className="text-xl font-bold text-[#c2ff0c] font-body">
-            {totalBotProfit >= 0 ? "+" : ""}{totalBotProfit.toLocaleString("fr-FR", { minimumFractionDigits: 2 })} $
+            {totalBotProfit >= 0 ? "+" : ""}{isReal ? totalBotProfit.toFixed(3) + " SOL" : totalBotProfit.toLocaleString("fr-FR", { minimumFractionDigits: 2 }) + " $"}
           </span>
           <span className="text-[10px] text-white/50 font-mono font-semibold mt-0.5">
-            ≈ {formatUsdToHtg(totalBotProfit)}
+            {isReal ? formatSolToUsdAndHtg(totalBotProfit).combinedLabel : `≈ ${formatUsdToHtg(totalBotProfit)}`}
           </span>
         </div>
       ),
-      sub: "Cumul tous bots confondus"
-    },
+      sub: "Cumul tous bots confondus" },
   ];
 
   return (
@@ -177,14 +162,13 @@ export default function AnalyticsPage() {
         <div>
           <h1 className="text-3xl font-bold tracking-tight font-headline flex items-center gap-2">
             <BarChart2 className="h-8 w-8 text-[#c2ff0c]" />
-            Performance & Apprentissage IA
+            Statistiques & Analyses
           </h1>
-          <p className="text-sm text-white/40 mt-1 font-body">
-            Métriques réelles de trading ({tradingMode}), courbe d&apos;équité et règles apprises en boucle fermée.
-          </p>
+          <p className="text-sm text-white/40 mt-1 font-body">Performances en temps réel, métriques de risque et analyse du Coffre-Fort.</p>
         </div>
 
         <div className="flex items-center gap-2">
+          {/* Export CSV Buttons */}
           <button
             onClick={() => {
               if (!transactions || transactions.length === 0) {
@@ -214,9 +198,12 @@ export default function AnalyticsPage() {
         </div>
       </div>
 
+      {/* Graphique de Croissance du Coffre-Fort & Capital */}
+      <VaultGrowthChart />
+
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         {kpi1.map((k, i) => (
-          <div key={i} className="relative bg-[#14101a] border border-white/10 rounded-2xl p-5 space-y-2 overflow-hidden group hover:border-white/20 transition-all duration-300">
+          <div key={i} className={cn("relative bg-[#14101a] border border-white/10 rounded-2xl p-5 space-y-2 overflow-hidden group hover:border-white/20 transition-all duration-300")}>
             <div className={cn("absolute inset-0 bg-gradient-to-br to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-500", k.bg)} />
             <div className={cn("text-[10px] uppercase font-bold font-headline flex items-center gap-1.5 relative", k.color)}>{k.icon}{k.label}</div>
             <div className="relative">{k.val}</div>
@@ -239,7 +226,7 @@ export default function AnalyticsPage() {
         <div className="lg:col-span-8 bg-[#14101a] border border-white/10 rounded-2xl p-5 space-y-4">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-bold uppercase tracking-wider text-white/70 font-headline flex items-center gap-2">
-              <TrendingUp className="h-4 w-4 text-emerald-400" /> Courbe PnL Réalisé
+              <TrendingUp className="h-4 w-4 text-emerald-400" /> Courbe PnL
             </h2>
             <div className={cn("flex items-center gap-1 text-xs font-bold font-body px-2.5 py-1 rounded-full", isProfit ? "bg-emerald-500/15 text-emerald-400" : "bg-rose-500/15 text-rose-400")}>
               {isProfit ? <ArrowUpRight className="h-3.5 w-3.5" /> : <ArrowDownRight className="h-3.5 w-3.5" />}
@@ -290,34 +277,6 @@ export default function AnalyticsPage() {
             ))}
           </div>
         </div>
-      </div>
-
-      {/* Section Apprentissage IA en boucle fermée */}
-      <div className="bg-[#14101a] border border-white/10 rounded-2xl p-5 space-y-4">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-bold uppercase tracking-wider text-white/80 font-headline flex items-center gap-2">
-            <Brain className="h-4 w-4 text-[#c2ff0c]" /> Mémoire d&apos;Apprentissage IA ({learnings.length} règles)
-          </h2>
-        </div>
-        {learnings.length === 0 ? (
-          <p className="text-xs text-white/40 font-body">
-            Aucune règle apprise pour le moment. Les bots enregistrent automatiquement les patterns gagnants et perdants après chaque clôture.
-          </p>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {learnings.slice(0, 8).map((l: any) => (
-              <div key={l.id} className="p-3 rounded-xl bg-white/[0.03] border border-white/10 space-y-1">
-                <div className="flex items-center justify-between text-xs font-bold">
-                  <span className="text-white">{l.pair} • {l.strategy}</span>
-                  <span className={cn("font-mono text-[11px]", (l.lossAmount || 0) >= 0 ? "text-emerald-400" : "text-rose-400")}>
-                    {l.type === 'WIN' ? 'GAIN' : 'PERTE'}
-                  </span>
-                </div>
-                <p className="text-[11px] text-white/60 font-body">{l.ruleApplied}</p>
-              </div>
-            ))}
-          </div>
-        )}
       </div>
     </div>
   );

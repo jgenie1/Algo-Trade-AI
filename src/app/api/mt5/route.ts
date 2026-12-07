@@ -1,45 +1,7 @@
-import { getClientIp, rateLimiter } from '@/lib/rateLimiter';
-import { getMT5Bridge } from '@/services/mt5Service';
 import { NextRequest, NextResponse } from 'next/server';
-import { z } from 'zod';
+import { getMT5Bridge } from '@/services/mt5Service';
 
-const MAX_LOTS = 10;
-
-const OrderSchema = z.object({
-  symbol: z.string().regex(/^[A-Za-z0-9._-]{2,20}$/),
-  type: z.enum(['BUY', 'SELL']),
-  lots: z.number().finite().positive().max(MAX_LOTS),
-  price: z.number().finite().positive().optional(),
-  stopLoss: z.number().finite().positive().optional(),
-  takeProfit: z.number().finite().positive().optional(),
-  comment: z.string().max(64).optional(),
-});
-
-/** Refuse les requêtes cross-origin (CSRF) et limite le débit : cette route peut passer des ordres réels. */
-function guard(req: NextRequest, limit: number): NextResponse | null {
-  const origin = req.headers.get('origin');
-  const host = req.headers.get('host');
-  if (origin) {
-    let originHost = '';
-    try { originHost = new URL(origin).host; } catch {}
-    if (!host || originHost !== host) {
-      return NextResponse.json({ success: false, error: 'Origin not allowed' }, { status: 403 });
-    }
-  }
-  const token = process.env.MT5_API_TOKEN;
-  if (token && req.headers.get('x-api-token') !== token) {
-    return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
-  }
-  const status = rateLimiter.check(getClientIp(req), limit, 60000);
-  if (status.limited) {
-    return NextResponse.json({ success: false, error: 'Too many requests' }, { status: 429 });
-  }
-  return null;
-}
-
-export async function GET(req: NextRequest) {
-  const blocked = guard(req, 60);
-  if (blocked) return blocked;
+export async function GET() {
   try {
     const bridge = getMT5Bridge();
     const [account, positions] = await Promise.all([
@@ -60,8 +22,6 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const blocked = guard(req, 20);
-  if (blocked) return blocked;
   try {
     let body;
     try {
@@ -84,14 +44,13 @@ export async function POST(req: NextRequest) {
     const action = body.action || (body.symbol ? 'order' : 'status');
 
     if (action === 'order') {
-      const parsed = OrderSchema.safeParse(body);
-      if (!parsed.success) {
+      const { symbol, type, lots, price, stopLoss, takeProfit, comment } = body;
+      if (!symbol || !type || typeof lots !== 'number') {
         return NextResponse.json(
-          { success: false, error: 'Invalid order fields (symbol, type BUY/SELL, 0 < lots <= ' + MAX_LOTS + ')' },
+          { success: false, error: 'Missing required order fields: symbol, type, lots' },
           { status: 400 }
         );
       }
-      const { symbol, type, lots, price, stopLoss, takeProfit, comment } = parsed.data;
       const result = await bridge.placeOrder({
         symbol,
         type,

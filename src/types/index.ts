@@ -166,7 +166,6 @@ export interface NotificationSettings {
 
 export interface AppState {
   tradeMode: 'DEMO' | 'REAL';
-  updatedAt?: number;
   balance: number;
   reserveVault?: number;
   reserveVaultSol?: number;
@@ -180,23 +179,11 @@ export interface AppState {
   notificationSettings?: NotificationSettings | null;
 }
 
-export interface BrokerStatus {
-  connected: boolean;
-  source: 'BINANCE' | 'NONE';
-  lastUpdated: number;
-  error?: string;
-}
-
 export interface AppContextType {
   tradingMode: 'DEMO' | 'REAL';
   setTradingMode: React.Dispatch<React.SetStateAction<'DEMO' | 'REAL'>>;
   balance: number;
   setBalance: React.Dispatch<React.SetStateAction<number>>;
-  brokerStatus: BrokerStatus;
-  refreshBrokerBalance: () => Promise<void>;
-  addDemoFunds: (amount: number) => boolean;
-  withdrawFunds: (amount: number, source: 'AVAILABLE' | 'VAULT') => { ok: boolean; message: string };
-  settleTrade: (principal: number, profit: number, mode: 'DEMO' | 'REAL') => { vaultSkim: number; credited: number };
   reserveVault: number;
   setReserveVault: React.Dispatch<React.SetStateAction<number>>;
   reserveVaultSol: number;

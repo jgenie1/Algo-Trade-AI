@@ -1,17 +1,19 @@
 "use client";
 
-import type { GetForexAnalysisInput, GetForexAnalysisOutput } from '@/ai/schemas';
+import type { GetForexAnalysisInput,GetForexAnalysisOutput } from '@/ai/schemas';
 import AIAnalysisConsoleCard from '@/components/ai/AIAnalysisConsoleCard';
 import AIAnalysisHistoryTable from '@/components/ai/AIAnalysisHistoryTable';
 import BacktestSimulator from '@/components/trading/BacktestSimulator';
 import TrendingTokensCard from '@/components/trading/TrendingTokensCard';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card,CardContent,CardDescription,CardHeader,CardTitle } from "@/components/ui/card";
 import { Skeleton } from '@/components/ui/skeleton';
 import { useAppState } from '@/context/AppContext';
-import { currencyPairs as allCurrencyPairs, timeframes as allTimeframes } from '@/hooks/useTradingEngine';
-import { Bot, TrendingUp } from "lucide-react";
+import { currencyPairs as allCurrencyPairs,timeframes as allTimeframes } from '@/hooks/useTradingEngine';
+import { isRealOnChainPosition } from '@/lib/utils';
+import { fetchLiveWalletBalance,getRealSolanaBalance } from '@/services/pumpFunService';
+import { Bot,TrendingUp } from "lucide-react";
 import dynamic from 'next/dynamic';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect,useRef,useState } from 'react';
 
 const TVWidget = dynamic(
   () => import('@/components/trading/TradingViewWidget').then((mod) => mod.default),
@@ -21,10 +23,18 @@ const TVWidget = dynamic(
   }
 );
 
-const currencyPairs = allCurrencyPairs.filter((c: any) => c.value !== 'ALL');
+const defaultCurrencyPairs = allCurrencyPairs.filter((c: any) => c.value !== 'ALL');
+const solanaRealPairs = [
+  { value: 'SOL', label: 'SOL/USD (Solana Native)', ticker: 'SOL-USD' },
+  { value: 'SOL:$WIF', label: '$WIF (dogwifhat Solana)', ticker: 'WIF-USD' },
+  { value: 'SOL:$BONK', label: '$BONK (Bonk Solana)', ticker: 'BONK-USD' },
+  { value: 'SOL:$TRUMP', label: '$TRUMP (Official Trump)', ticker: 'TRUMP-USD' },
+  { value: 'SOL:RAYDIUM', label: 'RAY/SOL (Raydium Migration)', ticker: 'RAY-USD' }
+];
 
 export default function ForexAnalysisPage() {
   const { tradingMode, balance, closedPositions } = useAppState();
+  const currencyPairs = tradingMode === 'REAL' ? solanaRealPairs : defaultCurrencyPairs;
   const [pair, setPair] = useState(currencyPairs[0].value);
   const [timeframe, setTimeframe] = useState(allTimeframes[2].value);
   const [selectedIndicators, setSelectedIndicators] = useState<string[]>(["RSI", "SMA", "Volume Profile (POC)"]);
@@ -35,11 +45,34 @@ export default function ForexAnalysisPage() {
   const [isClient, setIsClient] = useState(false);
   const [isChartReady, setIsChartReady] = useState(false);
   const [debateLogs, setDebateLogs] = useState<{ agent: string; msg: string; color: string }[]>([]);
+
+  const [solanaBalance, setSolanaBalance] = useState<number | null>(null);
   const [tradeHistory, setTradeHistory] = useState<any[]>([]);
 
   useEffect(() => {
     setIsClient(true);
-  }, []);
+    if (tradingMode === 'REAL') {
+      fetchLiveWalletBalance().then(res => {
+        if (res && res.success && res.solanaBalance !== null) {
+          setSolanaBalance(res.solanaBalance);
+        } else {
+          getRealSolanaBalance().then(fallback => {
+            if (fallback && fallback.success && fallback.balance !== undefined) {
+              setSolanaBalance(fallback.balance);
+            }
+          });
+        }
+      });
+    }
+  }, [tradingMode]);
+
+  // Synchronisation de la paire sélectionnée lors du changement de mode Démo / Réel
+  useEffect(() => {
+    const isValid = currencyPairs.some(p => p.value === pair);
+    if (!isValid && currencyPairs.length > 0) {
+      setPair(currencyPairs[0].value);
+    }
+  }, [tradingMode, currencyPairs, pair]);
 
   const handleAnalysis = async () => {
     const chart = chartApiRef.current;
@@ -56,10 +89,10 @@ export default function ForexAnalysisPage() {
     const selectedTimeframeLabel = allTimeframes.find(t => t.value === timeframe)?.label || timeframe;
 
     const dialogueSteps = [
-      { agent: "Agent Math (Indicateurs)", msg: `Chargement des bougies réelles sur ${selectedPairLabel}...`, color: "text-cyan-400" },
-      { agent: "Agent Chart (Tendance)", msg: "Analyse technique et chandeliers par Gemini.", color: "text-[#c2ff0c]" },
-      { agent: "Agent Risk (Volatilité)", msg: "Calcul du Stop Loss ATR et ratio R:R >= 2.0.", color: "text-rose-400" },
-      { agent: "Syndicate Executive", msg: "Synthèse du signal quantitatif.", color: "text-purple-400" }
+      { agent: "Agent Math (Indicateurs)", msg: `Chargement des Klines sur ${selectedPairLabel}...`, color: "text-cyan-400" },
+      { agent: "Agent Chart (Tendance)", msg: "Analyse visuelle des chandeliers par Gemini.", color: "text-[#c2ff0c]" },
+      { agent: "Agent Risk (Volatilité)", msg: "Calcul du Stop Loss optimal. Levier max 10x.", color: "text-rose-400" },
+      { agent: "Syndicate Executive", msg: "Consensus approuvé par les agents.", color: "text-purple-400" }
     ];
 
     let index = 0;
@@ -129,20 +162,21 @@ export default function ForexAnalysisPage() {
     }
   };
 
-  const botTrades = (closedPositions || []).filter(p => p && p.wasBot && (p.mode === 'REAL' ? 'REAL' : 'DEMO') === tradingMode);
+  const botTrades = (closedPositions || []).filter(p => p && p.wasBot && (isRealOnChainPosition(p) ? 'REAL' : 'DEMO') === tradingMode);
   const winRate = botTrades.length > 0
     ? `${Math.round((botTrades.filter(t => t.profit >= 0).length / botTrades.length) * 100)}%`
     : "0%";
 
   return (
     <div className="space-y-6 pb-12" suppressHydrationWarning>
+      {/* Top Header */}
       <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
         <div>
           <h1 className="text-3xl font-bold tracking-tight text-white font-headline">
-            Analyse IA & Backtest
+            Analyse Visuelle IA
           </h1>
           <p className="text-sm text-white/50 font-body mt-1">
-            Graphiques TradingView temps réel, analyse multi-indicateurs Gemini et simulateur de backtest sur données réelles.
+            Analyse de marché Forex en temps réel combinée à l&apos;intelligence artificielle Gemini.
           </p>
         </div>
 
@@ -152,15 +186,19 @@ export default function ForexAnalysisPage() {
           </div>
           <div>
             <p className="text-[10px] text-white/40 uppercase tracking-wider font-bold">
-              {tradingMode === 'REAL' ? 'Capital Broker (USD)' : 'Solde Démo (USD)'}
+              {tradingMode === 'REAL' ? 'Solde SOL Réel' : 'Solde Démo USD'}
             </p>
             <p className="text-lg font-bold font-mono text-white leading-none mt-1">
-              {balance.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} $
+              {tradingMode === 'REAL' 
+                ? `${solanaBalance !== null ? solanaBalance.toFixed(4) : '0.0000'} SOL`
+                : `${balance.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} $`
+              }
             </p>
           </div>
         </div>
       </div>
 
+      {/* Main Interactive Grid */}
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
         <Card className="xl:col-span-2 glass-panel border-white/5 shadow-xl min-h-[380px] sm:min-h-[460px] h-[380px] sm:h-[480px] lg:h-[520px] flex flex-col overflow-hidden">
           <CardHeader className="pb-3 flex flex-row items-center justify-between">
@@ -170,9 +208,9 @@ export default function ForexAnalysisPage() {
             </div>
           </CardHeader>
           <CardContent className="p-0 flex-grow relative">
-            {isClient && <TVWidget
-              symbol={pair}
-              interval={timeframe}
+            {isClient && <TVWidget 
+              symbol={pair} 
+              interval={timeframe} 
               indicators={selectedIndicators}
               onReady={(chart) => {
                 chartApiRef.current = chart;
@@ -182,6 +220,7 @@ export default function ForexAnalysisPage() {
           </CardContent>
         </Card>
 
+        {/* AI Console Component */}
         <AIAnalysisConsoleCard
           pair={pair}
           setPair={setPair}
@@ -200,6 +239,7 @@ export default function ForexAnalysisPage() {
         />
       </div>
 
+      {/* Bottom Grid Cards */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <TrendingTokensCard />
 
@@ -227,6 +267,7 @@ export default function ForexAnalysisPage() {
         <BacktestSimulator />
       </div>
 
+      {/* History Table Component */}
       <AIAnalysisHistoryTable
         tradeHistory={tradeHistory}
         closedPositions={closedPositions}
