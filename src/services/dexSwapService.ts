@@ -118,10 +118,13 @@ export async function fetchSwapQuote(
     // Fallback silencieux vers la simulation algorithmique
   }
 
-  // Cotation basée sur les vrais prix en temps réel du marché
+  // Cotation basée sur les vrais prix en temps réel du marché (fail-closed strict)
   const fromPrice = getRealMarketBasePrice(fromToken.symbol);
   const toPrice = getRealMarketBasePrice(toToken.symbol);
-  const rate = (fromPrice > 0 && toPrice > 0) ? (fromPrice / toPrice) : 1;
+  if (!(fromPrice > 0 && toPrice > 0)) {
+    throw new Error(`[MarketDataError] Cotation DEX réelle indisponible pour ${fromToken.symbol}/${toToken.symbol}.`);
+  }
+  const rate = fromPrice / toPrice;
 
   const simulatedOut = (amount * rate).toFixed(toToken.decimals > 6 ? 4 : 2);
   return {

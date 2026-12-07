@@ -28,6 +28,8 @@ export interface LearningTelemetrySummary {
   suggestedStopLossAdjustment: number; // e.g. -0.5% (tighten)
   suggestedSlippageTolerance: number; // e.g. 1.5%
   recommendedPromptTuning: string;
+  bestPerformingSymbols?: { symbol: string; winRatePct: number; averagePnlPct: number; trades: number }[];
+  weakestSymbols?: { symbol: string; winRatePct: number; averagePnlPct: number; trades: number }[];
 }
 
 const STORAGE_KEY = 'ai_closed_loop_telemetry_events';
@@ -125,6 +127,34 @@ export function getLearningTelemetrySummary(): LearningTelemetrySummary {
     promptTuning = `Performance solide (${winRatePct.toFixed(1)}% de victoires, PnL moyen +${averagePnlPct.toFixed(2)}%). Auto-calibration active.`;
   }
 
+  // Per-symbol win/loss scoring over recent 24h window (prevents permanent lockouts from old losses)
+  const DECAY_WINDOW_MS = 24 * 60 * 60 * 1000;
+  const now = Date.now();
+  const recentEvents = events.filter(e => (now - e.timestamp) <= DECAY_WINDOW_MS);
+  const bySymbol = new Map<string, { wins: number; total: number; pnlSum: number }>();
+  for (const ev of recentEvents) {
+    const key = ev.symbol.toUpperCase();
+    const entry = bySymbol.get(key) || { wins: 0, total: 0, pnlSum: 0 };
+    entry.total += 1;
+    if (ev.type === 'WIN') entry.wins += 1;
+    entry.pnlSum += ev.pnlPercentage || 0;
+    bySymbol.set(key, entry);
+  }
+  const symbolStats = Array.from(bySymbol.entries()).map(([symbol, s]) => ({
+    symbol,
+    winRatePct: Math.round((s.wins / s.total) * 1000) / 10,
+    averagePnlPct: Math.round((s.pnlSum / s.total) * 100) / 100,
+    trades: s.total,
+  }));
+  const bestPerformingSymbols = symbolStats
+    .filter(s => s.trades >= 2 && s.winRatePct >= 60)
+    .sort((a, b) => b.averagePnlPct - a.averagePnlPct)
+    .slice(0, 5);
+  const weakestSymbols = symbolStats
+    .filter(s => s.trades >= 2 && s.winRatePct < 45)
+    .sort((a, b) => a.averagePnlPct - b.averagePnlPct)
+    .slice(0, 5);
+
   return {
     totalTradesRecorded: total,
     winCount,
@@ -136,6 +166,26 @@ export function getLearningTelemetrySummary(): LearningTelemetrySummary {
     suggestedRsiAdjustment: rsiAdj,
     suggestedStopLossAdjustment: stopLossAdj,
     suggestedSlippageTolerance: slippageTol,
-    recommendedPromptTuning: promptTuning
+    recommendedPromptTuning: promptTuning,
+    bestPerformingSymbols,
+    weakestSymbols
   };
+}
+
+/**
+ * Calcule un multiplicateur adaptatif (0.65x à 1.15x) basé sur les gains et pertes récents (< 24h)
+ * d'un symbole donné, afin de renforcer les setups gagnants et réduire le risque sur les paires en perte.
+ */
+export function getSymbolAdaptiveMultiplier(symbol: string): number {
+  const key = symbol.toUpperCase();
+  const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+  const recent = getRecordedTelemetryEvents().filter(
+    e => e.symbol.toUpperCase() === key && e.timestamp >= cutoff
+  );
+  if (recent.length < 3) return 1.0;
+  const wins = recent.filter(e => e.type === 'WIN').length;
+  const winRate = wins / recent.length;
+  if (winRate >= 0.65) return 1.15;
+  if (winRate < 0.4) return 0.65;
+  return 1.0;
 }

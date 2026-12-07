@@ -295,8 +295,8 @@ export function evaluateStrategySignal(
     default: {
       // High-conviction multi-indicator confluence with multi-timeframe EMA alignment
       const macdHist = indicators.macd?.histogram?.[indicators.macd.histogram.length - 1] ?? 0;
-      const isBullAlignment = currentPrice >= currentEma && currentEma >= ema50 && currentPrice >= ema200 && notOverextendedLong;
-      const isBearAlignment = currentPrice <= currentEma && currentEma <= ema50 && currentPrice <= ema200 && notOverextendedShort;
+      const isBullAlignment = currentPrice >= currentEma && currentEma >= ema50 && ema50 >= ema200 && currentPrice >= ema200 && notOverextendedLong;
+      const isBearAlignment = currentPrice <= currentEma && currentEma <= ema50 && ema50 <= ema200 && currentPrice <= ema200 && notOverextendedShort;
 
       if (isBullAlignment && currentRsi >= 46 && currentRsi <= 64 && macdHist >= -0.0001) {
         rawSignal = 'BUY';

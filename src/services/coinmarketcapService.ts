@@ -47,8 +47,12 @@ export async function fetchCoinMarketCapQuotes(
 ): Promise<Record<string, CoinMarketCapQuote> | null> {
   const now = Date.now();
 
-  // Return fresh client cache if requested within last 10 seconds
-  if (lastCachedQuotes && (now - lastFetchTime) < CLIENT_CACHE_TTL) {
+  // Return fresh client cache ONLY if all requested symbols are present within TTL
+  const allRequestedCached =
+    lastCachedQuotes &&
+    (now - lastFetchTime) < CLIENT_CACHE_TTL &&
+    symbols.every((s) => Boolean(lastCachedQuotes?.[s.toUpperCase()]));
+  if (allRequestedCached && lastCachedQuotes) {
     return lastCachedQuotes;
   }
 
@@ -80,9 +84,9 @@ export async function fetchCoinMarketCapQuotes(
             }
           }
         }
-        lastCachedQuotes = quotes;
+        lastCachedQuotes = { ...(lastCachedQuotes || {}), ...quotes };
         lastFetchTime = Date.now();
-        return quotes;
+        return lastCachedQuotes;
       }
       return lastCachedQuotes;
     } catch (err) {
