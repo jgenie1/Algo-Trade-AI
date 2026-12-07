@@ -1,5 +1,13 @@
 import type { AppState,BotLearning } from '@/types';
 import { getApp,getApps,initializeApp } from 'firebase/app';
+import {
+  createUserWithEmailAndPassword,
+  getAuth,
+  signInAnonymously,
+  signInWithEmailAndPassword,
+  signOut,
+  type User
+} from 'firebase/auth';
 import { doc,getDoc,initializeFirestore,setDoc,setLogLevel } from 'firebase/firestore';
 
 const firebaseConfig = {
@@ -33,20 +41,53 @@ export const db = initializeFirestore(app, {
   experimentalAutoDetectLongPolling: true,
 });
 
+export const auth = getAuth(app);
+
 export const DEFAULT_USER = 'guest_default';
 
 /**
- * Récupère l'ID utilisateur actif basé sur le portefeuille Web3 connecté ou une session invité isolée
+ * Ensures an authenticated Firebase Auth session (Anonymous fallback if not signed in via email)
+ * so Firestore security rules (`request.auth != null && request.auth.uid == userId`) are enforced.
+ */
+export async function ensureFirebaseAuth(): Promise<User | null> {
+  if (typeof window === 'undefined') return null;
+  try {
+    if (auth.currentUser) return auth.currentUser;
+    const cred = await signInAnonymously(auth);
+    return cred.user;
+  } catch {
+    return auth.currentUser;
+  }
+}
+
+export async function signInWithEmail(email: string, password: string): Promise<User> {
+  const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+  return cred.user;
+}
+
+export async function registerWithEmail(email: string, password: string): Promise<User> {
+  const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+  return cred.user;
+}
+
+export async function logoutFirebase(): Promise<void> {
+  await signOut(auth);
+}
+
+/**
+ * Récupère l'ID utilisateur actif basé sur Firebase Auth UID (prioritaire pour firestore.rules)
  */
 export function getActiveUserId(): string {
   if (typeof window === 'undefined') return DEFAULT_USER;
+  if (auth.currentUser?.uid) {
+    return auth.currentUser.uid;
+  }
   try {
     const stored = localStorage.getItem('connected_web3_wallet');
     if (stored) {
       const parsed = JSON.parse(stored);
       const addr = parsed?.address;
       if (addr && typeof addr === 'string' && addr.length >= 10) {
-        // Nettoyer les caractères spéciaux pour Firestore doc ID
         const clean = addr.replace(/[^a-zA-Z0-9_-]/g, '_');
         return `user_${clean.slice(0, 32)}`;
       }
@@ -92,10 +133,11 @@ function sanitizeForFirestore(obj: any): any {
   return cleanObj;
 }
 
-// Save partial state to Firestore (with sanitization for undefined values and error catching)
+// Save partial state to Firestore (with Firebase Auth enforcement & undefined sanitization)
 export async function saveFullState(state: Partial<AppState>, targetUserId?: string) {
   try {
-    const userId = targetUserId || getActiveUserId();
+    const authedUser = await ensureFirebaseAuth();
+    const userId = targetUserId || authedUser?.uid || getActiveUserId();
     const docRef = doc(db, 'erp', userId);
     
     // Deeply sanitize state to ensure no undefined fields exist in arrays or nested objects
@@ -112,7 +154,8 @@ export async function saveFullState(state: Partial<AppState>, targetUserId?: str
 // Explicit atomic save for AI Bot Learnings (gains & losses) to Firestore
 export async function saveBotLearnings(learnings: BotLearning[], targetUserId?: string) {
   try {
-    const userId = targetUserId || getActiveUserId();
+    const authedUser = await ensureFirebaseAuth();
+    const userId = targetUserId || authedUser?.uid || getActiveUserId();
     const docRef = doc(db, 'erp', userId);
     const cleanLearnings = sanitizeForFirestore(learnings);
     await setDoc(docRef, { botLearnings: cleanLearnings }, { merge: true });
@@ -124,7 +167,8 @@ export async function saveBotLearnings(learnings: BotLearning[], targetUserId?: 
 // Fetch state once
 export async function getFullState(targetUserId?: string): Promise<AppState> {
   try {
-    const userId = targetUserId || getActiveUserId();
+    const authedUser = await ensureFirebaseAuth();
+    const userId = targetUserId || authedUser?.uid || getActiveUserId();
     const docRef = doc(db, 'erp', userId);
     const snap = await getDoc(docRef);
     if (snap.exists()) {

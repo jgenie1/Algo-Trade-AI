@@ -7,6 +7,7 @@ import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import CEXKeyManager from '@/components/wallet/CEXKeyManager';
 import { useAppState } from '@/context/AppContext';
+import { getSessionSolanaPrivateKey, setSessionSolanaPrivateKey } from '@/lib/sessionKeyStore';
 import { cn,fetchLiveUsdHtgRate,getUsdHtgRate } from '@/lib/utils';
 import { DEFAULT_NOTIFICATION_SETTINGS,dispatchAlert,getNotificationSettings,NotificationSettings,saveNotificationSettings } from '@/services/notificationService';
 import { Eye,EyeOff,Globe,Key,Radio,RotateCcw,Settings,SlidersHorizontal } from 'lucide-react';
@@ -41,7 +42,7 @@ export default function SettingsPage() {
     setNotifSettings(getNotificationSettings());
     if (typeof window !== 'undefined') {
       const storedRpc = localStorage.getItem('settings_rpc_url');
-      const storedKey = localStorage.getItem('settings_solana_private_key');
+      const storedKey = getSessionSolanaPrivateKey();
       const storedSlippage = localStorage.getItem('settings_slippage');
       const storedFee = localStorage.getItem('settings_priority_fee');
       const storedMargin = localStorage.getItem('settings_min_margin_sol');
@@ -112,7 +113,7 @@ export default function SettingsPage() {
     e.preventDefault();
     if (typeof window !== 'undefined') {
       localStorage.setItem('settings_rpc_url', rpcUrl);
-      localStorage.setItem('settings_solana_private_key', solanaPrivateKey.trim());
+      setSessionSolanaPrivateKey(solanaPrivateKey.trim());
       localStorage.setItem('settings_slippage', slippage);
       localStorage.setItem('settings_priority_fee', priorityFee);
       localStorage.setItem('settings_min_margin_sol', minMarginSol);
@@ -285,7 +286,7 @@ export default function SettingsPage() {
                     const pubKey = kp.publicKey.toBase58();
                     setSolanaPrivateKey(secretBase58);
                     setSolanaPubKeyInput(pubKey);
-                    localStorage.setItem('settings_solana_private_key', secretBase58);
+                    setSessionSolanaPrivateKey(secretBase58);
                     window.dispatchEvent(new Event('web3_wallet_updated'));
                     alert(`✅ Nouveau portefeuille Bot Solana généré !\n\n📍 Adresse Publique : ${pubKey}\n\nEnvoyez vos SOL (ex: 0.1 SOL) à cette adresse pour alimenter vos robots sans validation Phantom.`);
                   } catch (err: any) {

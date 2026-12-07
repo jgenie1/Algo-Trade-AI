@@ -1,3 +1,4 @@
+﻿import { getClientIp, rateLimiter } from '@/lib/rateLimiter';
 import { NextResponse } from 'next/server';
 
 export const dynamic = 'force-dynamic';
@@ -31,9 +32,8 @@ async function fetchRealLiveCryptoPrices(symbols: string[]): Promise<Record<stri
   
   if (binancePairs.length > 0) {
     try {
-      const url = `https://api.binance.com/api/v3/ticker/24hr?symbols=${encodeURIComponent(JSON.stringify(binancePairs))}`;
-      const res = await fetch(url, { cache: 'no-store' });
-      if (res.ok) {
+      const res = await fetch(`https://data-api.binance.vision/api/v3/ticker/24hr?symbols=${encodeURIComponent(JSON.stringify(binancePairs))}`, { cache: 'no-store', signal: AbortSignal.timeout(5000) }).catch(() => fetch(`https://api.binance.com/api/v3/ticker/24hr?symbols=${encodeURIComponent(JSON.stringify(binancePairs))}`, { cache: 'no-store', signal: AbortSignal.timeout(5000) }));
+      if (res && res.ok) { // verified live Binance ticker
         const list = await res.json();
         if (Array.isArray(list)) {
           for (const item of list) {
@@ -65,7 +65,7 @@ async function fetchRealLiveCryptoPrices(symbols: string[]): Promise<Record<stri
     } catch (e) {}
   }
 
-  // Pour les symboles non gérés par Binance, interroger Coinbase Spot (strictement filtrés)
+  // Pour les symboles non gÃ©rÃ©s par Binance, interroger Coinbase Spot (strictement filtrÃ©s)
   for (const s of symbols) {
     const sym = s.toUpperCase();
     if (!/^[A-Z0-9]{1,12}$/.test(sym)) continue;
@@ -111,6 +111,10 @@ async function fetchRealLiveCryptoPrices(symbols: string[]): Promise<Record<stri
  * Protects against 429 Too Many Requests by caching quotes for 25 seconds.
  */
 export async function GET(request: Request) {
+  const rl = rateLimiter.check(`cmc:${getClientIp(request)}`, 60, 60000);
+  if (rl.limited) {
+    return NextResponse.json({ success: false, error: 'Trop de requÃªtes CoinMarketCap.' }, { status: 429, headers: { 'Retry-After': Math.ceil((rl.resetTime - Date.now()) / 1000).toString() } });
+  }
   const { searchParams } = new URL(request.url);
   const symbolParam = searchParams.get('symbol') || DEFAULT_SYMBOLS;
   const rawConvert = (searchParams.get('convert') || 'USD').toUpperCase();
@@ -144,7 +148,7 @@ export async function GET(request: Request) {
   const apiKey = process.env.COINMARKETCAP_API_KEY;
 
   if (!apiKey) {
-    // Si aucune clé CMC, récupérer directement les cours réels sur Binance & Coinbase (100% réels)
+    // Si aucune clÃ© CMC, rÃ©cupÃ©rer directement les cours rÃ©els sur Binance & Coinbase (100% rÃ©els)
     const realPrices = await fetchRealLiveCryptoPrices(requestedSymbols);
     return NextResponse.json({ success: true, data: realPrices, source: 'binance_live_real' }, { status: 200 });
   }
@@ -200,7 +204,7 @@ export async function GET(request: Request) {
       return NextResponse.json({ success: true, data: filtered, source: 'cache_stale' }, { status: 200 });
     }
 
-    // Récupération des cours réels sans aucune donnée factice
+    // RÃ©cupÃ©ration des cours rÃ©els sans aucune donnÃ©e factice
     const realFallback = await fetchRealLiveCryptoPrices(requestedSymbols);
     return NextResponse.json({ success: true, data: realFallback, source: 'binance_live_fallback' }, { status: 200 });
   } catch (error: any) {

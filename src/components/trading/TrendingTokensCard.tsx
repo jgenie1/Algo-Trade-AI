@@ -4,7 +4,7 @@ import { tokenList } from '@/config/tokens';
 import { cn,getRealMarketBasePrice } from '@/lib/utils';
 import { ArrowDownRight,ArrowUpRight,Flame,RefreshCw } from 'lucide-react';
 import Image from 'next/image';
-import { useEffect,useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 import { fetchCoinMarketCapQuotes } from '@/services/coinmarketcapService';
 
@@ -21,7 +21,7 @@ export default function TrendingTokensCard() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
-  const fetchPrices = async () => {
+  const fetchPrices = useCallback(async () => {
     setRefreshing(true);
     try {
       // Priorité 1: CoinMarketCap Pro API (Serveur Proxy Confidentiel)
@@ -52,8 +52,8 @@ export default function TrendingTokensCard() {
         return;
       }
 
-      // Priorité 2: Binance 24h Ticker Fallback avec inclusion de SOLUSDT
-      const res = await fetch('https://api.binance.com/api/v3/ticker/24hr?symbols=["BTCUSDT","ETHUSDT","SOLUSDT","BNBUSDT","LINKUSDT"]', {
+      // Priorité 2: Binance 24h Ticker Fallback (mirror global data-api.binance.vision)
+      const res = await fetch('https://data-api.binance.vision/api/v3/ticker/24hr?symbols=["BTCUSDT","ETHUSDT","SOLUSDT","BNBUSDT","LINKUSDT"]', {
         cache: 'no-store'
       });
 
@@ -68,26 +68,26 @@ export default function TrendingTokensCard() {
             { name: 'Chainlink', symbol: 'LINK', pair: 'LINKUSDT' }
           ];
 
-          const updatedTokens: TokenDisplay[] = tokenDefinitions.map(def => {
-            const ticker = data.find((d: any) => d.symbol === def.pair);
-            const prevToken = tokens.find(t => t.symbol === def.symbol);
-            const price = ticker && !isNaN(parseFloat(ticker.lastPrice)) && parseFloat(ticker.lastPrice) > 0
-              ? parseFloat(ticker.lastPrice)
-              : (prevToken?.price ?? 0);
-            const change24h = ticker && !isNaN(parseFloat(ticker.priceChangePercent))
-              ? parseFloat(ticker.priceChangePercent)
-              : (prevToken?.change24h ?? 0);
+          setTokens((prevTokens) =>
+            tokenDefinitions.map(def => {
+              const ticker = data.find((d: any) => d.symbol === def.pair);
+              const prevToken = prevTokens.find(t => t.symbol === def.symbol);
+              const price = ticker && !isNaN(parseFloat(ticker.lastPrice)) && parseFloat(ticker.lastPrice) > 0
+                ? parseFloat(ticker.lastPrice)
+                : (prevToken?.price ?? 0);
+              const change24h = ticker && !isNaN(parseFloat(ticker.priceChangePercent))
+                ? parseFloat(ticker.priceChangePercent)
+                : (prevToken?.change24h ?? 0);
 
-            return {
-              name: def.name,
-              symbol: def.symbol,
-              iconUrl: tokenList.find(t => t.symbol === def.symbol)?.iconUrl || '',
-              price,
-              change24h
-            };
-          });
-
-          setTokens(updatedTokens);
+              return {
+                name: def.name,
+                symbol: def.symbol,
+                iconUrl: tokenList.find(t => t.symbol === def.symbol)?.iconUrl || '',
+                price,
+                change24h
+              };
+            })
+          );
           return;
         }
       }
@@ -97,13 +97,13 @@ export default function TrendingTokensCard() {
       setLoading(false);
       setRefreshing(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchPrices();
     const interval = setInterval(fetchPrices, 15000); // refresh every 15s
     return () => clearInterval(interval);
-  }, []);
+  }, [fetchPrices]);
 
   return (
     <Card className="glass-panel border-white/5 shadow-xl h-full flex flex-col justify-between overflow-hidden">

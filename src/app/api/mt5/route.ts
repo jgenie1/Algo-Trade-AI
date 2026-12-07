@@ -1,7 +1,15 @@
+import { getClientIp, rateLimiter } from '@/lib/rateLimiter';
 import { NextRequest, NextResponse } from 'next/server';
 import { getMT5Bridge } from '@/services/mt5Service';
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const rl = rateLimiter.check(`mt5-get:${getClientIp(req)}`, 60, 60000);
+  if (rl.limited) {
+    return NextResponse.json(
+      { success: false, error: 'Trop de requêtes MT5.' },
+      { status: 429, headers: { 'Retry-After': Math.ceil((rl.resetTime - Date.now()) / 1000).toString() } }
+    );
+  }
   try {
     const bridge = getMT5Bridge();
     const [account, positions] = await Promise.all([
@@ -22,6 +30,13 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
+  const rl = rateLimiter.check(`mt5-post:${getClientIp(req)}`, 30, 60000);
+  if (rl.limited) {
+    return NextResponse.json(
+      { success: false, error: 'Trop d\'ordres MT5 simultanés.' },
+      { status: 429, headers: { 'Retry-After': Math.ceil((rl.resetTime - Date.now()) / 1000).toString() } }
+    );
+  }
   try {
     let body;
     try {

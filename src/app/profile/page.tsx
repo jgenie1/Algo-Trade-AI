@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { useAppState } from '@/context/AppContext';
+import { auth, ensureFirebaseAuth } from '@/lib/firebase';
 import { cn,formatSolToUsdAndHtg,isRealOnChainPosition } from '@/lib/utils';
 import { fetchLiveWalletBalance,getRealSolanaBalance } from '@/services/pumpFunService';
 import {
@@ -31,13 +32,14 @@ export default function ProfilePage() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [avatarUrl, setAvatarUrl] = useState<string>('https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&q=80&w=200&h=200');
 
-  // User Profile Form State
-  const [fullName, setFullName] = useState<string>('David Owner');
-  const [email, setEmail] = useState<string>('david.owner@algotrade.ai');
-  const [phone, setPhone] = useState<string>('+509 3700 0000');
-  const [preferredCurrency, setPreferredCurrency] = useState<string>('HTG');
-  const [is2FAEnabled, setIs2FAEnabled] = useState<boolean>(true);
+  // User Profile Form State (no hardcoded fictional identity)
+  const [fullName, setFullName] = useState<string>('');
+  const [email, setEmail] = useState<string>('');
+  const [phone, setPhone] = useState<string>('');
+  const [preferredCurrency, setPreferredCurrency] = useState<string>('USD');
+  const [is2FAEnabled, setIs2FAEnabled] = useState<boolean>(false);
   const [isSaved, setIsSaved] = useState<boolean>(false);
+  const [authUid, setAuthUid] = useState<string>('');
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -78,6 +80,16 @@ export default function ProfilePage() {
         }
       });
     };
+
+    ensureFirebaseAuth().then((u) => {
+      if (u) {
+        setAuthUid(u.uid);
+        if (u.email && !localStorage.getItem('profile_email')) setEmail(u.email);
+        if (u.displayName && !localStorage.getItem('profile_full_name')) setFullName(u.displayName);
+      } else if (auth.currentUser) {
+        setAuthUid(auth.currentUser.uid);
+      }
+    });
 
     syncWallet();
     if (typeof window !== 'undefined') {

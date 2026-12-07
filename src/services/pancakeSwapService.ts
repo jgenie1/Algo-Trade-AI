@@ -131,8 +131,8 @@ export async function getBscProfitVaultStatus(): Promise<BscProfitVaultStatus> {
   const storedUsdt = getStoredVaultUsdt();
 
   const bnbPriceStr = await getBnbPrice();
-  const bnbPrice = parseFloat(bnbPriceStr) || 580;
-  const bnbEquiv = storedUsdt / bnbPrice;
+  const bnbPrice = parseFloat(bnbPriceStr);
+  const bnbEquiv = bnbPrice > 0 ? storedUsdt / bnbPrice : 0;
 
   return {
     totalUsdtStored: storedUsdt,
@@ -166,7 +166,10 @@ export async function depositProfitToBscVault(amountUsdt: number, isRealMode: bo
 
       // Convert USDT amount to Wei or BNB equivalent for transaction
       const vaultAddress = '0x7a250d5630B4cF539739dF2C5dAcb4c659F2488D';
-      const bnbPrice = parseFloat(await getBnbPrice()) || 580;
+      const bnbPrice = parseFloat(await getBnbPrice());
+      if (!(bnbPrice > 0)) {
+        throw new Error('[MarketDataError] Prix BNB réel indisponible pour le dépôt dans le coffre BSC.');
+      }
       const bnbAmount = amountUsdt / bnbPrice;
       const valueWeiHex = '0x' + (Math.floor(bnbAmount * 1e18)).toString(16);
 

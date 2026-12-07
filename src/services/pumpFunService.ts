@@ -1,5 +1,6 @@
 
 import { decryptSensitiveData } from '@/lib/cryptoStorage';
+import { getSessionSolanaPrivateKey } from '@/lib/sessionKeyStore';
 import { getRealMarketBasePrice } from '@/lib/utils';
 import {
   Connection,
@@ -206,7 +207,7 @@ export async function getWorkingConnection(): Promise<any> {
     fetch: async (url: any, opts: any) => {
       const fetchFn = typeof globalThis !== 'undefined' && globalThis.fetch ? globalThis.fetch : fetch;
       const resp = await fetchFn(url, opts);
-      if (resp.status === 200 && opts?.body) {
+      if (typeof process !== 'undefined' && Boolean(process.versions?.node) && process.env.NODE_ENV !== 'production' && resp.status === 200 && opts?.body) {
         try {
           const cloned = resp.clone();
           const text = await cloned.text();
@@ -630,7 +631,7 @@ export async function getRealSolanaBalance(): Promise<{ success: boolean; balanc
     const connection = await getWorkingConnection();
 
     // 1. Try signing keypair first
-    const solanaPrivateKey = process.env.SOLANA_PRIVATE_KEY || (typeof window !== 'undefined' ? localStorage.getItem('settings_solana_private_key') : '') || '';
+    const solanaPrivateKey = process.env.SOLANA_PRIVATE_KEY || getSessionSolanaPrivateKey();
     if (solanaPrivateKey) {
       let signer: any;
       const trimmed = solanaPrivateKey.trim();
@@ -1061,7 +1062,7 @@ export async function disperseSolToSubWallets(params: {
 
     // Resolve private key: .env → localStorage → browser wallet
     const rawKey = process.env.SOLANA_PRIVATE_KEY ||
-      (typeof window !== 'undefined' ? localStorage.getItem('settings_solana_private_key') : '') || '';
+      getSessionSolanaPrivateKey();
 
     const totalNeededSol = params.amountPerWallet * params.subWalletPubKeys.length;
     const totalNeededLamports = Math.round(totalNeededSol * 1e9);
@@ -1181,7 +1182,7 @@ export async function withdrawSolana(params: {
 
     // Resolve private key: .env → localStorage → browser wallet
     const rawKey = process.env.SOLANA_PRIVATE_KEY ||
-      (typeof window !== 'undefined' ? localStorage.getItem('settings_solana_private_key') : '') || '';
+      getSessionSolanaPrivateKey();
 
     const connection = await getWorkingConnection();
 

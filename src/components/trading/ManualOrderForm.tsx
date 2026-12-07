@@ -77,9 +77,8 @@ export default function ManualOrderForm({
     : undefined;
   const replyCount = matchingCoin ? (matchingCoin.reply_count || 0) : undefined;
 
-  const safeLearnings = Array.isArray(botLearnings) ? botLearnings : [];
-
   const aiMatch = React.useMemo(() => {
+    const safeLearnings = Array.isArray(botLearnings) ? botLearnings : [];
     let blockedReason: string | null = null;
     let boostedReason: string | null = null;
 
@@ -119,7 +118,7 @@ export default function ManualOrderForm({
     }
 
     return { blockedReason, boostedReason };
-  }, [safeLearnings, selectedPair, orderType, curveProgress, replyCount]);
+  }, [botLearnings, selectedPair, orderType, curveProgress, replyCount]);
 
   // Fetch live trending coins from Pump.fun (real mints only in REAL mode)
   React.useEffect(() => {

@@ -14,9 +14,9 @@ import { BarChart3,Building2,Cpu,FileSpreadsheet,ShieldAlert } from 'lucide-reac
 import { useEffect,useState } from 'react';
 
 const ORGANIZATIONS = [
-  { id: 'alpha', name: 'Hedge Fund Desk Alpha', type: 'SOLANA MAINNET & HIGH-FREQ', balanceLimit: '500,000 $' },
-  { id: 'prop', name: 'Prop Trading Firm Desk', type: 'FOREX & COMMODITIES', balanceLimit: '1,000,000 $' },
-  { id: 'treasury', name: 'Liquidity Pool Treasury', type: 'MULTI-ASSET VAULT', balanceLimit: '2,500,000 $' },
+  { id: 'alpha', name: 'Workspace Principal (Crypto & Solana)', type: 'MULTI-ACTIFS LIVE', balanceLimit: 'Dynamique (Solde réel)' },
+  { id: 'prop', name: 'Workspace Forex & Métaux', type: 'FOREX & COMMODITIES', balanceLimit: 'Dynamique (Solde réel)' },
+  { id: 'treasury', name: 'Coffre-Fort & Trésorerie', type: 'RÉSERVE 10% PROFITS', balanceLimit: 'Dynamique (Solde réel)' },
 ] as const;
 
 export default function SaaSERPPage() {

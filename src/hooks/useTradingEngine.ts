@@ -5,6 +5,7 @@ import { decryptSensitiveData,encryptSensitiveData } from '@/lib/cryptoStorage';
 import { saveBotLearnings } from '@/lib/firebase';
 import { resolveLivePrice } from '@/lib/symbolUtils';
 import { formatSmartPnl,getRealMarketBasePrice,isRealOnChainPosition } from '@/lib/utils';
+import { getSessionSolanaPrivateKey } from '@/lib/sessionKeyStore';
 import { getLearningTelemetrySummary, getSymbolAdaptiveMultiplier, recordTradeTelemetry } from '@/services/aiClosedLoopLearningService';
 import { fetchCoinMarketCapQuotes } from '@/services/coinmarketcapService';
 import {
@@ -52,7 +53,7 @@ function getDerivedMasterPublicKey(): string {
     }
   } catch (e) {}
 
-  const privKey = (typeof window !== 'undefined' ? localStorage.getItem('settings_solana_private_key') : '') || '';
+  const privKey = getSessionSolanaPrivateKey();
   if (privKey) {
     try {
       const trimmed = privKey.trim();
@@ -1236,7 +1237,7 @@ export function useTradingEngine() {
                     subWalletBal = fundedSub.balance || 0;
                   }
                 }
-                const masterKey = (typeof window !== 'undefined' ? localStorage.getItem('settings_solana_private_key') : '') || '';
+                const masterKey = getSessionSolanaPrivateKey();
 
                 if (subWalletBal < 0.001 && !masterKey) {
                   addBotLogRef.current(
@@ -2001,7 +2002,7 @@ export function useTradingEngine() {
                     }
                   }
 
-                  const masterKey = (typeof window !== 'undefined' ? localStorage.getItem('settings_solana_private_key') : '') || '';
+                  const masterKey = getSessionSolanaPrivateKey();
 
                   if (subWalletBal < 0.001 && !masterKey) {
                     addBotLogRef.current(
@@ -2682,7 +2683,7 @@ export function useTradingEngine() {
     if (isJupiterCryptoPos) {
       // Sell via Jupiter for crypto positions bought on-chain
       const botSubIndex = (botConfig?.subWallet || 1) - 1;
-      const masterKey = (typeof window !== 'undefined' ? localStorage.getItem('settings_solana_private_key') : '') || '';
+      const masterKey = getSessionSolanaPrivateKey();
       const botSubWalletKey = subWalletsRef.current[botSubIndex]?.privateKey || masterKey || '';
 
       addBotLog(sourceLabel, botOrManualName, `[JUPITER VENTE RÉELLE] Vente on-chain ${pairSymbolForSell} via Jupiter...`, 'info');
@@ -2714,7 +2715,7 @@ export function useTradingEngine() {
       const targetPool = 'auto'; 
 
       const botSubIndex = (botConfig?.subWallet || 1) - 1;
-      const masterKey = (typeof window !== 'undefined' ? localStorage.getItem('settings_solana_private_key') : '') || '';
+      const masterKey = getSessionSolanaPrivateKey();
       const botSubWalletKey = subWalletsRef.current[botSubIndex]?.privateKey || masterKey || '';
 
       addBotLog(sourceLabel, botOrManualName, `[VENTE RÉELLE SOL] Clôture de position pour $${cleanSymbol}...`, 'info');
@@ -2832,7 +2833,7 @@ export function useTradingEngine() {
         // 3. Auto-sweep profit on-chain if sub-wallet is funded
         const botObj = p.botId ? botsRef.current.find(b => b.id === p.botId) : null;
         const subIndex = botObj ? (botObj.subWallet || 1) - 1 : 0;
-        const subWalletKey = subWalletsRef.current[subIndex]?.privateKey || (typeof window !== 'undefined' ? localStorage.getItem('settings_solana_private_key') : '') || '';
+        const subWalletKey = subWalletsRef.current[subIndex]?.privateKey || getSessionSolanaPrivateKey();
         const masterPubKey = getDerivedMasterPublicKey();
 
         if (subWalletKey && masterPubKey && masterPubKey.length >= 32 && netProfitSol > 0.000001) {
@@ -3269,6 +3270,9 @@ export function useTradingEngine() {
     }
   };
 
+  const handleCloseAllPositionsRef = useRef(handleCloseAllPositions);
+  handleCloseAllPositionsRef.current = handleCloseAllPositions;
+
   useEffect(() => {
     const handlePanicKillSwitch = async (e: Event) => {
       const detail = (e as CustomEvent)?.detail;
@@ -3276,7 +3280,7 @@ export function useTradingEngine() {
         detail.handled = true;
       }
       const mode = detail?.mode;
-      await handleCloseAllPositions(mode);
+      await handleCloseAllPositionsRef.current(mode);
     };
     if (typeof window !== 'undefined') {
       window.addEventListener('trigger_panic_kill_switch', handlePanicKillSwitch);

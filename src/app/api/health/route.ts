@@ -1,8 +1,17 @@
-import { NextResponse } from 'next/server';
+import { getClientIp, rateLimiter } from '@/lib/rateLimiter';
+import { NextRequest, NextResponse } from 'next/server';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const rl = rateLimiter.check(`health:${getClientIp(req)}`, 60, 60000);
+  if (rl.limited) {
+    return NextResponse.json(
+      { status: 'rate_limited', error: 'Trop de requêtes health check.' },
+      { status: 429, headers: { 'Retry-After': Math.ceil((rl.resetTime - Date.now()) / 1000).toString() } }
+    );
+  }
+
   const startedAt = Date.now();
   const checks = {
     binance: false,
@@ -12,13 +21,33 @@ export async function GET() {
   };
 
   await Promise.allSettled([
-    fetch('https://api.binance.com/api/v3/ping', { cache: 'no-store', signal: AbortSignal.timeout(4000) })
-      .then((r) => { checks.binance = r.ok; }),
-    fetch('https://query1.finance.yahoo.com/v8/finance/chart/EURUSD=X?interval=15m&range=1d', {
-      cache: 'no-store',
-      headers: { 'User-Agent': 'Mozilla/5.0' },
-      signal: AbortSignal.timeout(4000),
-    }).then((r) => { checks.yahoo = r.ok; }),
+    // Try global Binance public market data mirror first (avoids US datacenter HTTP 451 geo-blocks)
+    (async () => {
+      for (const host of ['https://data-api.binance.vision', 'https://api.binance.com']) {
+        try {
+          const r = await fetch(`${host}/api/v3/ping`, { cache: 'no-store', signal: AbortSignal.timeout(4000) });
+          if (r.ok) {
+            checks.binance = true;
+            return;
+          }
+        } catch {}
+      }
+    })(),
+    (async () => {
+      for (const host of ['https://query1.finance.yahoo.com', 'https://query2.finance.yahoo.com']) {
+        try {
+          const r = await fetch(`${host}/v8/finance/chart/EURUSD=X?interval=15m&range=1d`, {
+            cache: 'no-store',
+            headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+            signal: AbortSignal.timeout(4000),
+          });
+          if (r.ok) {
+            checks.yahoo = true;
+            return;
+          }
+        } catch {}
+      }
+    })(),
   ]);
 
   const ok = checks.binance || checks.yahoo;

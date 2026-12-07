@@ -1,4 +1,5 @@
-import { NextResponse } from 'next/server';
+import { getClientIp, rateLimiter } from '@/lib/rateLimiter';
+import { NextRequest, NextResponse } from 'next/server';
 
 export const revalidate = 0; // Disable caching for real-time data
 
@@ -30,7 +31,14 @@ const HEADERS = {
   'Referer': 'https://pump.fun/',
 };
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const rl = rateLimiter.check(`pump-coins:${getClientIp(req)}`, 60, 60000);
+  if (rl.limited) {
+    return NextResponse.json(
+      { error: 'Trop de requêtes Pump.fun.' },
+      { status: 429, headers: { 'Retry-After': Math.ceil((rl.resetTime - Date.now()) / 1000).toString() } }
+    );
+  }
   const endpoints = [
     'https://frontend-api-v3.pump.fun/coins?offset=0&limit=30&sort=created_timestamp&order=DESC',
     'https://frontend-api-v3.pump.fun/coins?offset=0&limit=30&sort=last_reply&order=DESC',

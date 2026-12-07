@@ -1,3 +1,4 @@
+import { getClientIp, rateLimiter } from '@/lib/rateLimiter';
 import { NextRequest, NextResponse } from 'next/server';
 
 interface Candle {
@@ -171,6 +172,13 @@ function resolveYahooRange(
 }
 
 export async function GET(req: NextRequest) {
+  const rl = rateLimiter.check(`candles:${getClientIp(req)}`, 180, 60000);
+  if (rl.limited) {
+    return NextResponse.json(
+      { success: false, error: 'Trop de requêtes de bougies de marché.' },
+      { status: 429, headers: { 'Retry-After': Math.ceil((rl.resetTime - Date.now()) / 1000).toString() } }
+    );
+  }
   const { searchParams } = new URL(req.url);
   const rawPair = searchParams.get('pair') || 'EURUSD';
   const timeframe = searchParams.get('timeframe') || '15';
@@ -214,38 +222,40 @@ export async function GET(req: NextRequest) {
   let pending = inFlightServerRequests.get(cacheKey);
   if (!pending) {
     pending = (async (): Promise<{ candles: Candle[]; source: 'binance' | 'yahoo' } | null> => {
-      // 2. Tier 1: Try Binance REST for Crypto
+      // 2. Tier 1: Try Binance REST for Crypto (data-api.binance.vision first to avoid US HTTP 451 geo-block)
       const binanceSymbol = BINANCE_SYMBOL_MAP[clean];
       if (binanceSymbol) {
-        try {
-          const bInterval = BINANCE_INTERVAL_MAP[timeframe] || '15m';
-          const bRes = await fetch(
-            `https://api.binance.com/api/v3/klines?symbol=${binanceSymbol}&interval=${bInterval}&limit=${limit}`,
-            { cache: 'no-store', signal: AbortSignal.timeout(5000) }
-          );
-          if (bRes.ok) {
-            const raw = await bRes.json();
-            if (Array.isArray(raw) && raw.length > 0) {
-              const candles: Candle[] = raw.map((k: any) => ({
-                time: Math.floor(k[0] / 1000),
-                open: parseFloat(k[1]),
-                high: parseFloat(k[2]),
-                low: parseFloat(k[3]),
-                close: parseFloat(k[4]),
-                volume: parseFloat(k[5] || '0'),
-              }));
+        const bInterval = BINANCE_INTERVAL_MAP[timeframe] || '15m';
+        for (const bHost of ['https://data-api.binance.vision', 'https://api.binance.com']) {
+          try {
+            const bRes = await fetch(
+              `${bHost}/api/v3/klines?symbol=${binanceSymbol}&interval=${bInterval}&limit=${limit}`,
+              { cache: 'no-store', signal: AbortSignal.timeout(5000) }
+            );
+            if (bRes.ok) {
+              const raw = await bRes.json();
+              if (Array.isArray(raw) && raw.length > 0) {
+                const candles: Candle[] = raw.map((k: any) => ({
+                  time: Math.floor(k[0] / 1000),
+                  open: parseFloat(k[1]),
+                  high: parseFloat(k[2]),
+                  low: parseFloat(k[3]),
+                  close: parseFloat(k[4]),
+                  volume: parseFloat(k[5] || '0'),
+                }));
 
-              const ttlMs = limit <= 100 ? 15_000 : 300_000;
-              serverCandleCache.set(cacheKey, {
-                candles,
-                source: 'binance',
-                timestamp: now,
-                expiresAt: now + ttlMs,
-              });
-              return { candles, source: 'binance' };
+                const ttlMs = limit <= 100 ? 15_000 : 300_000;
+                serverCandleCache.set(cacheKey, {
+                  candles,
+                  source: 'binance',
+                  timestamp: now,
+                  expiresAt: now + ttlMs,
+                });
+                return { candles, source: 'binance' };
+              }
             }
-          }
-        } catch (e) {}
+          } catch (e) {}
+        }
       }
 
       // 3. Tier 2: Try Yahoo Finance Chart API with Multi-Host and Candidate Symbols
@@ -325,7 +335,20 @@ export async function GET(req: NextRequest) {
     });
   }
 
-  // 4. Tier 3: Fail-Closed (Zero Synthetic Data)
+  // 4. Tier 3: Stale-cache fallback (up to 10 min old real candles) before Fail-Closed 404
+  if (cached && cached.candles.length > 0 && (now - cached.timestamp) <= 600_000) {
+    return NextResponse.json({
+      success: true,
+      source: cached.source,
+      pair: clean,
+      timeframe,
+      count: cached.candles.length,
+      candles: cached.candles,
+      isCached: true,
+      isStale: true,
+    });
+  }
+
   return NextResponse.json(
     {
       success: false,
