@@ -1,5 +1,6 @@
 "use client";
 
+import AILearningStatusBanner from '@/components/ai/AILearningStatusBanner';
 import PortfolioStatsHeader from '@/components/layout/PortfolioStatsHeader';
 import ActivePositionsTable from '@/components/trading/ActivePositionsTable';
 import ManualOrderForm from '@/components/trading/ManualOrderForm';
@@ -144,6 +145,9 @@ export default function TradingTerminalPage() {
         handleResetDemo={handleResetDemo}
         onSelectTab={(tab) => setActiveTab(tab)}
       />
+
+      {/* Closed-Loop AI Learning 24h Status */}
+      <AILearningStatusBanner />
 
       {/* Active Positions Table */}
       <ActivePositionsTable

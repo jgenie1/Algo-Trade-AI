@@ -5,7 +5,7 @@ import { decryptSensitiveData,encryptSensitiveData } from '@/lib/cryptoStorage';
 import { saveBotLearnings } from '@/lib/firebase';
 import { resolveLivePrice } from '@/lib/symbolUtils';
 import { formatSmartPnl,getRealMarketBasePrice,isRealOnChainPosition } from '@/lib/utils';
-import { getLearningTelemetrySummary,recordTradeTelemetry } from '@/services/aiClosedLoopLearningService';
+import { getLearningTelemetrySummary, getSymbolAdaptiveMultiplier, recordTradeTelemetry } from '@/services/aiClosedLoopLearningService';
 import { fetchCoinMarketCapQuotes } from '@/services/coinmarketcapService';
 import {
   analyzePumpCoinWithSniperPrompt,
@@ -1848,7 +1848,8 @@ export function useTradingEngine() {
                 let calculatedTradeAmt = 0;
 
                 if (isRealMode) {
-                  const convictionMult = ((bot.strategy === 'AI Autopilot (Machine à Cash)' && aiConfidenceScore >= 35) ? 1.2 : 1.0) * learningBooster;
+                  const adaptiveSymbolMult = getSymbolAdaptiveMultiplier(cleanPair);
+                  const convictionMult = ((bot.strategy === 'AI Autopilot (Machine à Cash)' && aiConfidenceScore >= 35) ? 1.2 : 1.0) * learningBooster * adaptiveSymbolMult;
                   const dynamicRealSize = calculateVolatilityPositionSize({
                     accountCapital: bot.capital,
                     riskPercentage: 0.015,
@@ -1901,20 +1902,22 @@ export function useTradingEngine() {
                     setBots(prev => prev.map(item => item.id === bot.id ? { ...item, capital: 1000 } : item));
                   }
                   const allocatable = Math.max(0, balanceRef.current - (reserveVaultRef.current || 0));
-                  const dynamicDemoSize = calculateVolatilityPositionSize({
+                  const adaptiveDemoMult = getSymbolAdaptiveMultiplier(cleanPair);
+                  const dynamicDemoSize = (calculateVolatilityPositionSize({
                     accountCapital: effectiveBotCapital,
                     riskPercentage: 0.015,
                     entryPrice: lastClose || 100,
                     stopLossPrice: (lastClose || 100) * 0.985,
                     assetClass: cleanPair.includes('EUR') ? 'FOREX' : cleanPair.includes('GOLD') ? 'COMMODITY' : 'CRYPTO'
-                  }) || (effectiveBotCapital * 0.25);
+                  }) || (effectiveBotCapital * 0.25)) * adaptiveDemoMult;
                   const minRequiredDemo = Math.max(2, Math.min(25, dynamicDemoSize));
                   if (allocatable < minRequiredDemo) {
                     addBotLogRef.current(bot.id, bot.strategy, `Signal ${signal} sur ${cleanPair} REJETÉ : Solde allocable insuffisant ($${allocatable.toFixed(2)} disponible, minimum requis : $${minRequiredDemo.toFixed(2)}, Coffre-Fort protégé : $${(reserveVaultRef.current || 0).toFixed(2)}).`, 'error');
                     continue;
                   }
                   // En Démo : dimensionnement adaptatif basé sur ATR / volatilité avec réserves DCA
-                  const convictionMult = ((bot.strategy === 'AI Autopilot (Machine à Cash)' && aiConfidenceScore >= 35) ? 1.2 : 1.0) * learningBooster;
+                  const adaptiveSymbolMult = getSymbolAdaptiveMultiplier(cleanPair);
+                  const convictionMult = ((bot.strategy === 'AI Autopilot (Machine à Cash)' && aiConfidenceScore >= 35) ? 1.2 : 1.0) * learningBooster * adaptiveSymbolMult;
                   const baseTradeAmt = dynamicDemoSize * convictionMult;
                   calculatedTradeAmt = parseFloat(Math.min(baseTradeAmt, allocatable).toFixed(2));
                   if (calculatedTradeAmt < minRequiredDemo) {

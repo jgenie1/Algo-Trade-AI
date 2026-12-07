@@ -1,3 +1,4 @@
+import { getClientIp, rateLimiter } from '@/lib/rateLimiter';
 import { NextResponse } from 'next/server';
 
 /**
@@ -6,6 +7,13 @@ import { NextResponse } from 'next/server';
  * rather than synthesizing fake SOL/USDC conversion rates.
  */
 export async function GET(request: Request) {
+  const rl = rateLimiter.check(`jupiter:${getClientIp(request)}`, 60, 60000);
+  if (rl.limited) {
+    return NextResponse.json(
+      { error: 'Trop de requêtes Jupiter Quote. Veuillez patienter.' },
+      { status: 429, headers: { 'Retry-After': Math.ceil((rl.resetTime - Date.now()) / 1000).toString() } }
+    );
+  }
   const { searchParams } = new URL(request.url);
   const inputMint = searchParams.get('inputMint');
   const outputMint = searchParams.get('outputMint');
