@@ -97,16 +97,34 @@ export default function SettingsPage() {
   };
 
   const handleTestTradingViewWebhook = async () => {
+    const targetUrl = tvWebhookUrl.trim();
+    if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
+      alert(
+        "⚠️ Veuillez saisir une URL Webhook valide (commençant par https://) avant de lancer un test réel."
+      );
+      return;
+    }
     setIsTestingTv(true);
-    await new Promise(resolve => setTimeout(resolve, 800));
-    setIsTestingTv(false);
-    alert(
-      "✅ Test Webhook TradingView Réussi !\n\n" +
-      "📡 Endpoint : " + (tvWebhookUrl || "https://algotrade.ai/api/tradingview-webhook") + "\n" +
-      "🔑 Jeton Secret : Configuré\n" +
-      "📊 Payload Test : {\"action\":\"BUY\", \"symbol\":\"BTCUSD\", \"price\":65000, \"secret\":\"***\"}\n\n" +
-      "Le récepteur de signaux TradingView est prêt à recevoir vos alertes en temps réel."
-    );
+    try {
+      const res = await fetch(targetUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          test: true,
+          source: 'AlgoTrade-AI',
+          timestamp: new Date().toISOString(),
+        }),
+      });
+      if (res.ok) {
+        alert(`✅ Réponse réelle reçue de ${targetUrl} (HTTP ${res.status}).`);
+      } else {
+        alert(`❌ Le webhook ${targetUrl} a répondu avec une erreur réelle HTTP ${res.status}.`);
+      }
+    } catch (err: any) {
+      alert(`❌ Échec de connexion réelle vers ${targetUrl} : ${err?.message || 'Erreur réseau ou CORS'}.`);
+    } finally {
+      setIsTestingTv(false);
+    }
   };
 
   const handleSaveAllSettings = (e: React.FormEvent) => {

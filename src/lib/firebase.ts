@@ -45,19 +45,42 @@ export const auth = getAuth(app);
 
 export const DEFAULT_USER = 'guest_default';
 
+let authInitPromise: Promise<User | null> | null = null;
+let anonymousAuthBlocked = false;
+
 /**
- * Ensures an authenticated Firebase Auth session (Anonymous fallback if not signed in via email)
- * so Firestore security rules (`request.auth != null && request.auth.uid == userId`) are enforced.
+ * Ensures an authenticated Firebase Auth session without spamming accounts:signUp.
+ * Awaits authStateReady() first to reuse persisted sessions, deduplicates concurrent calls,
+ * and stops retrying signInAnonymously if disabled in Firebase Console.
  */
 export async function ensureFirebaseAuth(): Promise<User | null> {
   if (typeof window === 'undefined') return null;
-  try {
-    if (auth.currentUser) return auth.currentUser;
-    const cred = await signInAnonymously(auth);
-    return cred.user;
-  } catch {
-    return auth.currentUser;
-  }
+  if (auth.currentUser) return auth.currentUser;
+  if (anonymousAuthBlocked) return null;
+  if (authInitPromise) return authInitPromise;
+
+  authInitPromise = (async () => {
+    try {
+      await auth.authStateReady();
+      if (auth.currentUser) return auth.currentUser;
+      const cred = await signInAnonymously(auth);
+      return cred.user;
+    } catch (err: any) {
+      const code = err?.code || '';
+      if (
+        code === 'auth/admin-restricted-operation' ||
+        code === 'auth/operation-not-allowed' ||
+        code === 'auth/configuration-not-found'
+      ) {
+        anonymousAuthBlocked = true;
+      }
+      return auth.currentUser;
+    } finally {
+      authInitPromise = null;
+    }
+  })();
+
+  return authInitPromise;
 }
 
 export async function signInWithEmail(email: string, password: string): Promise<User> {
