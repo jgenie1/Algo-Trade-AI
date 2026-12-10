@@ -7,6 +7,7 @@ import { resolveLivePrice } from '@/lib/symbolUtils';
 import { formatSmartPnl,getRealMarketBasePrice,isRealOnChainPosition } from '@/lib/utils';
 import { getSessionSolanaPrivateKey } from '@/lib/sessionKeyStore';
 import { getLearningTelemetrySummary, getSymbolAdaptiveMultiplier, recordTradeTelemetry } from '@/services/aiClosedLoopLearningService';
+import { closeRealMt5Position, fetchLiveMt5Status, hasConfiguredBinanceKeys, normalizeBinanceSpotSymbol, placeRealBinanceOrder, placeRealMt5Order } from '@/services/realExecutionRouter';
 import { fetchCoinMarketCapQuotes } from '@/services/coinmarketcapService';
 import {
   analyzePumpCoinWithSniperPrompt,
@@ -163,10 +164,28 @@ export function useTradingEngine() {
   const [disperseError, setDisperseError] = useState<string>('');
   const [subWallets, setSubWallets] = useState<SubWallet[]>([]);
   const [isMounted, setIsMounted] = useState(false);
+  const mt5LiveReadyRef = useRef(false);
 
-  // Fast unconditional mount flag
+  // Fast unconditional mount flag + live MT5 bridge readiness probe
   useEffect(() => {
     setIsMounted(true);
+    if (typeof window === 'undefined') return;
+    let active = true;
+    const probeMt5 = () => {
+      fetchLiveMt5Status()
+        .then((st) => {
+          if (active) mt5LiveReadyRef.current = Boolean(st.liveReady);
+        })
+        .catch(() => {
+          if (active) mt5LiveReadyRef.current = false;
+        });
+    };
+    probeMt5();
+    const mt5Interval = setInterval(probeMt5, 60000);
+    return () => {
+      active = false;
+      clearInterval(mt5Interval);
+    };
   }, []);
 
   // Load sub-wallets
@@ -1320,10 +1339,16 @@ export function useTradingEngine() {
             const isRealMode = tradingModeRef.current === 'REAL';
             const allAvailablePairs = currencyPairs.map(cp => cp.value).filter(v => v !== 'ALL');
 
-            // In REAL Mode: strictly exclude Forex pairs. Only scan verified Solana on-chain tokens
+            // In REAL Mode: scan Solana on-chain tokens, Binance Spot pairs (if configured), and Forex/Metals (if live MT5 bridge is active)
             const pairsToScan = (bot.pair === 'ALL')
               ? (isRealMode
-                  ? allAvailablePairs.filter(p => !p.startsWith('FX:') && !!SOLANA_TOKEN_MINTS[p.replace('FX:', '').replace('-USD', '').replace('=X', '').replace('SOL:', '').split(':').pop()?.split('/')[0]?.toUpperCase() || ''])
+                  ? allAvailablePairs.filter(p => {
+                      const sym = p.replace('FX:', '').replace('-USD', '').replace('=X', '').replace('SOL:', '').split(':').pop()?.split('/')[0]?.toUpperCase() || '';
+                      const isSol = !p.startsWith('FX:') && !!SOLANA_TOKEN_MINTS[sym];
+                      const isMt5 = mt5LiveReadyRef.current && (p.startsWith('FX:') || ['GOLD', 'SILVER', 'OIL', 'XAUUSD'].includes(sym));
+                      const isBin = hasConfiguredBinanceKeys() && !!normalizeBinanceSpotSymbol(p);
+                      return isSol || isMt5 || isBin;
+                    })
                   : allAvailablePairs)
               : [bot.pair];
 
@@ -1332,10 +1357,12 @@ export function useTradingEngine() {
             for (const currentPair of pairsToScan) {
               if (signalOpened) break;
 
-              // In REAL Mode, skip any Forex pair immediately (Forex is strictly DEMO/simulation only)
+              // In REAL Mode, allow Solana on-chain tokens, Binance Spot pairs (when keys configured), or Forex/Metals when live MT5 bridge is active
               const pairSymbol = currentPair.replace('FX:', '').replace('-USD', '').replace('=X', '').replace('SOL:', '').split(':').pop()?.split('/')[0]?.toUpperCase() || '';
               const isCryptoOnChain = !!SOLANA_TOKEN_MINTS[pairSymbol];
-              if (isRealMode && !isCryptoOnChain) {
+              const isMt5LiveEligible = mt5LiveReadyRef.current && (currentPair.startsWith('FX:') || ['GOLD', 'SILVER', 'OIL', 'XAUUSD'].includes(pairSymbol));
+              const isBinanceLiveEligible = hasConfiguredBinanceKeys() && !!normalizeBinanceSpotSymbol(currentPair);
+              if (isRealMode && !isCryptoOnChain && !isMt5LiveEligible && !isBinanceLiveEligible) {
                 continue;
               }
 
@@ -2068,6 +2095,56 @@ export function useTradingEngine() {
                   }).finally(() => {
                     inFlightBotsRef.current[bot.id] = false;
                   });
+                } else if (isRealMode && isForexOrMetal && mt5LiveReadyRef.current) {
+                  // Execute REAL order through live MT5 bridge (/api/mt5) — strictly fail-closed if simulated or rejected
+                  const mt5Lots = Math.max(0.01, Number(((bot.capital || 100) / 1000).toFixed(2)));
+                  addBotLogRef.current(bot.id, bot.strategy, `[MT5 RÉEL] Envoi ordre ${signal} ${cleanPair} (${mt5Lots} lots) vers MT5 Bridge...`, 'info');
+                  inFlightBotsRef.current[bot.id] = true;
+                  placeRealMt5Order({
+                    symbol: cleanPair,
+                    type: signal === 'BUY' ? 'BUY' : 'SELL',
+                    lots: mt5Lots,
+                    price: executionPrice,
+                    stopLoss: newPos.sl,
+                    takeProfit: newPos.tp,
+                    comment: `AlgoTrade-${bot.strategy}`,
+                  }).then((mt5Res) => {
+                    if (mt5Res.success && mt5Res.ticket && !mt5Res.isSimulated) {
+                      addBotLogRef.current(bot.id, bot.strategy, `[MT5 RÉEL CONFIRMÉ] Ticket #${mt5Res.ticket} (${cleanPair}) à ${mt5Res.price || executionPrice}.`, 'trade');
+                      setActivePositions((prev) => {
+                        if (prev.some((x) => x.id === newPos.id)) return prev;
+                        return [...prev, { ...newPos, txHash: `mt5_${mt5Res.ticket}`, mt5Ticket: mt5Res.ticket, executionVenue: 'MT5' as const, mode: 'REAL' as const }];
+                      });
+                      signalOpened = true;
+                    } else {
+                      addBotLogRef.current(bot.id, bot.strategy, `[ÉCHEC MT5 RÉEL] ${mt5Res.error || 'Ordre rejeté par MT5 Bridge.'}`, 'error');
+                    }
+                  }).finally(() => {
+                    inFlightBotsRef.current[bot.id] = false;
+                  });
+                } else if (isRealMode && isCryptoPair && hasConfiguredBinanceKeys() && normalizeBinanceSpotSymbol(cleanPair)) {
+                  // Execute REAL order through Binance Spot (/api/binance) when Binance API keys are configured
+                  const quoteAmt = Math.max(10, Number((bot.capital || 50).toFixed(2)));
+                  addBotLogRef.current(bot.id, bot.strategy, `[BINANCE RÉEL] Envoi ordre Spot ${signal} ${cleanPair} (${quoteAmt} USDT)...`, 'info');
+                  inFlightBotsRef.current[bot.id] = true;
+                  placeRealBinanceOrder({
+                    pair: cleanPair,
+                    side: signal === 'BUY' ? 'BUY' : 'SELL',
+                    quoteOrderQty: quoteAmt,
+                  }).then((binRes) => {
+                    if (binRes.success && binRes.orderId) {
+                      addBotLogRef.current(bot.id, bot.strategy, `[BINANCE RÉEL CONFIRMÉ] OrderId #${binRes.orderId} sur ${cleanPair}.`, 'trade');
+                      setActivePositions((prev) => {
+                        if (prev.some((x) => x.id === newPos.id)) return prev;
+                        return [...prev, { ...newPos, txHash: `binance_${binRes.orderId}`, binanceOrderId: binRes.orderId, executionVenue: 'BINANCE' as const, mode: 'REAL' as const }];
+                      });
+                      signalOpened = true;
+                    } else {
+                      addBotLogRef.current(bot.id, bot.strategy, `[ÉCHEC BINANCE RÉEL] ${binRes.error || 'Ordre Binance rejeté.'}`, 'error');
+                    }
+                  }).finally(() => {
+                    inFlightBotsRef.current[bot.id] = false;
+                  });
                 } else if (!isRealMode) {
                   // Route Forex & Commodities to MT5 bridge (SimulatedMT5Bridge) in DEMO mode
                   if (isForexOrMetal || cleanPair === 'EURUSD' || cleanPair === 'GOLD') {
@@ -2680,7 +2757,30 @@ export function useTradingEngine() {
     const botOrManualName = p.botId ? (botConfig?.strategy || 'Bot') : 'Manuel';
     const browserWalletProvider = typeof window !== 'undefined' ? (window as any).solana : undefined;
 
-    if (isJupiterCryptoPos) {
+    if (posMode === 'REAL' && p.executionVenue === 'MT5' && p.mt5Ticket) {
+      addBotLog(sourceLabel, botOrManualName, `[MT5 CLÔTURE RÉELLE] Fermeture ticket #${p.mt5Ticket} sur MT5 Bridge...`, 'info');
+      const mt5Close = await closeRealMt5Position(p.mt5Ticket);
+      if (mt5Close.success) {
+        sellTxHash = `mt5_close_${p.mt5Ticket}`;
+        addBotLog(sourceLabel, botOrManualName, `[MT5 CLÔTURE CONFIRMÉE] Ticket #${p.mt5Ticket} fermé.`, 'trade');
+      } else {
+        addBotLog(sourceLabel, botOrManualName, `[ÉCHEC CLÔTURE MT5] ${mt5Close.error || 'Refusée'}. Position conservée.`, 'error');
+      }
+    } else if (posMode === 'REAL' && p.executionVenue === 'BINANCE') {
+      const closeSide = (p.type === 'BUY' || p.type === 'LONG') ? 'SELL' : 'BUY';
+      addBotLog(sourceLabel, botOrManualName, `[BINANCE CLÔTURE RÉELLE] Ordre ${closeSide} sur ${p.pair}...`, 'info');
+      const binClose = await placeRealBinanceOrder({
+        pair: p.pair,
+        side: closeSide,
+        quoteOrderQty: Math.max(10, p.amount),
+      });
+      if (binClose.success && binClose.orderId) {
+        sellTxHash = `binance_close_${binClose.orderId}`;
+        addBotLog(sourceLabel, botOrManualName, `[BINANCE CLÔTURE CONFIRMÉE] OrderId #${binClose.orderId}.`, 'trade');
+      } else {
+        addBotLog(sourceLabel, botOrManualName, `[ÉCHEC CLÔTURE BINANCE] ${binClose.error || 'Refusée'}. Position conservée.`, 'error');
+      }
+    } else if (isJupiterCryptoPos) {
       // Sell via Jupiter for crypto positions bought on-chain
       const botSubIndex = (botConfig?.subWallet || 1) - 1;
       const masterKey = getSessionSolanaPrivateKey();

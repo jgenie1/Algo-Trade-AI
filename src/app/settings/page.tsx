@@ -19,6 +19,7 @@ export default function SettingsPage() {
   const [rpcUrl, setRpcUrl] = useState<string>('https://solana-rpc.publicnode.com');
   const [solanaPrivateKey, setSolanaPrivateKey] = useState<string>('');
   const [solanaPubKeyInput, setSolanaPubKeyInput] = useState<string>('');
+  const [bscVaultAddress, setBscVaultAddress] = useState<string>('');
   const [showPrivateKey, setShowPrivateKey] = useState<boolean>(false);
   const [slippage, setSlippage] = useState<string>('15');
   const [priorityFee, setPriorityFee] = useState<string>('0.001');
@@ -43,6 +44,8 @@ export default function SettingsPage() {
     if (typeof window !== 'undefined') {
       const storedRpc = localStorage.getItem('settings_rpc_url');
       const storedKey = getSessionSolanaPrivateKey();
+      const storedBscVault = localStorage.getItem('settings_bsc_vault_address');
+      if (storedBscVault) setBscVaultAddress(storedBscVault);
       const storedSlippage = localStorage.getItem('settings_slippage');
       const storedFee = localStorage.getItem('settings_priority_fee');
       const storedMargin = localStorage.getItem('settings_min_margin_sol');
@@ -131,6 +134,15 @@ export default function SettingsPage() {
     e.preventDefault();
     if (typeof window !== 'undefined') {
       localStorage.setItem('settings_rpc_url', rpcUrl);
+      if (bscVaultAddress.trim()) {
+        if (/^0x[a-fA-F0-9]{40}$/.test(bscVaultAddress.trim())) {
+          localStorage.setItem('settings_bsc_vault_address', bscVaultAddress.trim());
+        } else {
+          alert("⚠️ Adresse Coffre-Fort BSC invalide (format 0x + 40 caractères hexadécimaux requis). Non enregistrée.");
+        }
+      } else {
+        localStorage.removeItem('settings_bsc_vault_address');
+      }
       setSessionSolanaPrivateKey(solanaPrivateKey.trim());
       localStorage.setItem('settings_slippage', slippage);
       localStorage.setItem('settings_priority_fee', priorityFee);
@@ -338,6 +350,21 @@ export default function SettingsPage() {
               </div>
               <p className="text-[10px] text-white/40 font-body">
                 💡 Collez votre adresse publique Solana ici pour suivre votre solde SOL réel sur le tableau de bord sans révéler de clé privée.
+              </p>
+            </div>
+
+            {/* Personal BSC Vault Address (fail-closed protection for real BEP-20 deposits) */}
+            <div className="pt-4 border-t border-white/5 space-y-2">
+              <label className="text-xs font-bold text-white/60 font-headline">Adresse Personnelle Coffre-Fort BSC (BEP-20, 0x...)</label>
+              <Input
+                type="text"
+                placeholder="Ex: 0x1234...abcd (Votre propre adresse BEP-20 pour sécuriser les profits)"
+                value={bscVaultAddress}
+                onChange={(e) => setBscVaultAddress(e.target.value)}
+                className="h-11 bg-white/5 border-white/10 text-xs font-mono text-white focus:ring-[#c2ff0c]"
+              />
+              <p className="text-[10px] text-white/40 font-body">
+                🛡️ Obligatoire avant tout dépôt réel dans le coffre BSC (protection anti-erreur : aucune adresse codée en dur n&apos;est utilisée).
               </p>
             </div>
           </div>

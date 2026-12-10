@@ -36,6 +36,9 @@ export interface Position {
   aiBoostReason?: string;
   isCustomSl?: boolean;
   isCustomTp?: boolean;
+  mt5Ticket?: number;
+  binanceOrderId?: string;
+  executionVenue?: 'SOLANA_PUMP' | 'SOLANA_JUPITER' | 'MT5' | 'BINANCE' | 'DEMO';
 }
 
 export interface ClosedPosition {

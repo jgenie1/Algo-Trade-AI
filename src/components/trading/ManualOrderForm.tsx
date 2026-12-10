@@ -15,6 +15,7 @@ import { useAppState } from '@/context/AppContext';
 import { resolveLivePrice } from '@/lib/symbolUtils';
 import { cn,formatSolToUsdAndHtg,getRealMarketBasePrice } from '@/lib/utils';
 import { executeJupiterSwap,executeRealPumpTrade,fetchRealPumpCoins,SOLANA_TOKEN_MINTS } from '@/services/pumpFunService';
+import { fetchLiveMt5Status,hasConfiguredBinanceKeys,normalizeBinanceSpotSymbol,placeRealBinanceOrder,placeRealMt5Order } from '@/services/realExecutionRouter';
 import { getExplorerTxUrl } from '@/utils/explorerLinks';
 import {
   Activity,
@@ -212,9 +213,111 @@ export default function ManualOrderForm({
         : (currentPrice > 0 ? (effectiveOrderType === 'BUY' ? currentPrice * (1 + defaultTpRatio) : currentPrice * (1 - defaultTpRatio)) : undefined);
 
       if (tradingMode === 'REAL') {
-        // R1 & R2: Vérification obligatoire du wallet connecté
+        if (orderAmount <= 0) {
+          alert("Le montant doit être supérieur à 0.");
+          return;
+        }
+
+        // Branche 0A : Forex / Métaux via MT5 Bridge Réel (/api/mt5) — strictement fail-closed si simulé ou absent
+        const upperPair = selectedPair.trim().toUpperCase();
+        const isForexOrMetal =
+          upperPair.startsWith('FX:') ||
+          ['GOLD', 'SILVER', 'OIL', 'XAUUSD', 'XAGUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD', 'USDCAD', 'USDCHF', 'EURGBP', 'EURJPY', 'GBPJPY'].includes(upperPair);
+
+        if (isForexOrMetal) {
+          const mt5Status = await fetchLiveMt5Status();
+          if (!mt5Status.liveReady) {
+            alert(`[REJET ORDRE RÉEL MT5] La paire "${selectedPair}" nécessite un pont MT5 réel actif (MT5_BRIDGE_URL + MT5_BRIDGE_API_KEY dans Hostinger). Pont actuel : non configuré ou simulé.`);
+            addBotLog("manual", "Manuel", `[ORDRE REJETÉ] Pont MT5 réel non configuré pour ${selectedPair}.`, 'error');
+            return;
+          }
+          const mt5Lots = Math.max(0.01, Number((orderAmount / 1000).toFixed(2)));
+          addBotLog("manual", "Manuel", `[MT5 RÉEL] Envoi ordre ${orderType} ${selectedPair} (${mt5Lots} lots) vers MT5 Bridge...`, 'info');
+          const mt5Res = await placeRealMt5Order({
+            symbol: selectedPair,
+            type: orderType,
+            lots: mt5Lots,
+            price: currentPrice,
+            stopLoss: computedSl,
+            takeProfit: computedTp,
+            comment: 'AlgoTrade-Manual-REAL',
+          });
+          if (mt5Res.success && mt5Res.ticket && !mt5Res.isSimulated) {
+            addBotLog("manual", "Manuel", `[MT5 RÉEL CONFIRMÉ] Ticket #${mt5Res.ticket} exécuté à ${mt5Res.price || currentPrice}.`, 'trade');
+            const newMt5Pos: Position = {
+              id: 'pos_mt5_' + mt5Res.ticket,
+              pair: selectedPair,
+              type: orderType,
+              entryPrice: mt5Res.price || currentPrice,
+              currentPrice: mt5Res.price || currentPrice,
+              highestPrice: orderType === 'BUY' ? (mt5Res.price || currentPrice) : undefined,
+              lowestPrice: orderType === 'SELL' ? (mt5Res.price || currentPrice) : undefined,
+              amount: orderAmount,
+              leverage: leverage,
+              sl: computedSl,
+              tp: computedTp,
+              trailingTier: 0,
+              timestamp: Date.now(),
+              txHash: `mt5_${mt5Res.ticket}`,
+              mt5Ticket: mt5Res.ticket,
+              executionVenue: 'MT5',
+              mode: 'REAL' as const,
+            };
+            setActivePositions(prev => [...prev, newMt5Pos]);
+            setStopLoss('');
+            setTakeProfit('');
+          } else {
+            const errMsg = mt5Res.error || 'Ordre rejeté par le bridge MT5.';
+            addBotLog("manual", "Manuel", `[ÉCHEC MT5 RÉEL] ${errMsg}`, 'error');
+            alert(`Échec de l'ordre MT5 réel : ${errMsg}`);
+          }
+          return;
+        }
+
+        // Branche 0B : Crypto Spot via Binance Réel (/api/binance) si pas de wallet Solana connecté mais clés Binance configurées
+        if ((!isSolanaWalletActive || !solanaPubKey) && hasConfiguredBinanceKeys() && normalizeBinanceSpotSymbol(selectedPair)) {
+          addBotLog("manual", "Manuel", `[BINANCE RÉEL] Envoi ordre Spot ${orderType} ${selectedPair} (${orderAmount} USDT)...`, 'info');
+          const binRes = await placeRealBinanceOrder({
+            pair: selectedPair,
+            side: orderType,
+            quoteOrderQty: orderAmount,
+          });
+          if (binRes.success && binRes.orderId) {
+            addBotLog("manual", "Manuel", `[BINANCE RÉEL CONFIRMÉ] OrderId #${binRes.orderId}.`, 'trade');
+            const execPx = binRes.avgPrice && binRes.avgPrice > 0 ? binRes.avgPrice : currentPrice;
+            const newBinPos: Position = {
+              id: 'pos_bin_' + binRes.orderId,
+              pair: selectedPair,
+              type: orderType,
+              entryPrice: execPx,
+              currentPrice: execPx,
+              highestPrice: orderType === 'BUY' ? execPx : undefined,
+              lowestPrice: orderType === 'SELL' ? execPx : undefined,
+              amount: orderAmount,
+              leverage: 1,
+              sl: computedSl,
+              tp: computedTp,
+              trailingTier: 0,
+              timestamp: Date.now(),
+              txHash: `binance_${binRes.orderId}`,
+              binanceOrderId: binRes.orderId,
+              executionVenue: 'BINANCE',
+              mode: 'REAL' as const,
+            };
+            setActivePositions(prev => [...prev, newBinPos]);
+            setStopLoss('');
+            setTakeProfit('');
+          } else {
+            const errMsg = binRes.error || 'Ordre Binance rejeté.';
+            addBotLog("manual", "Manuel", `[ÉCHEC BINANCE RÉEL] ${errMsg}`, 'error');
+            alert(`Échec de l'ordre Binance réel : ${errMsg}`);
+          }
+          return;
+        }
+
+        // R1 & R2: Vérification obligatoire du wallet Solana connecté pour les ordres on-chain Solana
         if (!isSolanaWalletActive || !solanaPubKey) {
-          alert("Aucun portefeuille Solana connecté. Veuillez connecter Phantom ou Solflare pour passer un ordre réel on-chain.");
+          alert("Aucun portefeuille Solana connecté (et aucune clé Binance configurée). Connectez Phantom/Solflare ou configurez Binance/MT5 pour passer un ordre réel.");
           addBotLog("manual", "Manuel", "[ORDRE REJETÉ] Aucun portefeuille Solana connecté en Mode Réel.", 'error');
           return;
         }

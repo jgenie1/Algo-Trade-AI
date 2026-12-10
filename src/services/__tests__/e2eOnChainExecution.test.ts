@@ -193,7 +193,13 @@ function setupTestEnvironment(solanaWallet: MockSolanaWallet | null, ethereumPro
       }
     }
 
-    if (urlStr.includes('quote-api.jup.ag') && urlStr.includes('/quote')) {
+    const isJupiterQuote =
+      urlStr.includes('/api/jupiter-quote') ||
+      (urlStr.includes('jup.ag') && (urlStr.includes('/v1/quote') || urlStr.includes('/v6/quote')));
+    const isJupiterSwap =
+      urlStr.includes('jup.ag') && (urlStr.includes('/v1/swap') || urlStr.includes('/v6/swap')) && !isJupiterQuote;
+
+    if (isJupiterQuote) {
       return new Response(JSON.stringify({
         inputMint: 'So11111111111111111111111111111111111111112',
         outputMint: '3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh',
@@ -204,7 +210,7 @@ function setupTestEnvironment(solanaWallet: MockSolanaWallet | null, ethereumPro
       }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
 
-    if (urlStr.includes('quote-api.jup.ag') && urlStr.includes('/swap')) {
+    if (isJupiterSwap) {
       if (solanaWallet && solanaWallet.publicKey) {
         const buffer = createMockVersionedTxBuffer(solanaWallet.publicKey);
         const base64Tx = Buffer.from(buffer).toString('base64');

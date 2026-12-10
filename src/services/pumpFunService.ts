@@ -1790,7 +1790,9 @@ export async function executeJupiterSwap(params: JupiterSwapParams): Promise<Sol
     const safeSlippageBps = slippageBps !== undefined
       ? (slippageBps <= 10 ? Math.round(slippageBps * 100) : Math.round(slippageBps))
       : 100;
-    const quoteUrl = `https://quote-api.jup.ag/v6/quote?inputMint=${encodeURIComponent(inputMint)}&outputMint=${encodeURIComponent(outputMint)}&amount=${amountInBaseUnits}&slippageBps=${safeSlippageBps}`;
+    const quoteQuery = `inputMint=${encodeURIComponent(inputMint)}&outputMint=${encodeURIComponent(outputMint)}&amount=${amountInBaseUnits}&slippageBps=${safeSlippageBps}`;
+    const isBrowserRuntime = typeof window !== 'undefined' && typeof (process as any)?.versions?.node === 'undefined';
+    const quoteUrl = isBrowserRuntime ? `/api/jupiter-quote?${quoteQuery}` : `https://lite-api.jup.ag/swap/v1/quote?${quoteQuery}`;
 
     const quoteRes = await fetch(quoteUrl, { cache: 'no-store' });
     if (!quoteRes.ok) {
@@ -1812,7 +1814,8 @@ export async function executeJupiterSwap(params: JupiterSwapParams): Promise<Sol
     }
 
     // 7. Préparation de la transaction de swap auprès de Jupiter
-    const swapRes = await fetch('https://jup@quote-api.jup.ag/v6/swap', {
+    const swapUrl = 'https://lite-api.jup.ag/swap/v1/swap';
+    const swapRes = await fetch(swapUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
