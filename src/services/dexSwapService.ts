@@ -6,6 +6,7 @@ import {
   getSolanaWalletProvider,
   getWorkingConnection
 } from '@/services/pumpFunService';
+import { executePancakeSwap } from '@/services/pancakeSwapService';
 import { getExplorerTxUrl } from '@/utils/explorerLinks';
 
 export interface DEXSwapResult {
@@ -535,61 +536,49 @@ export async function executeDEXSwap(
         };
       }
     } else {
-      // Swaps EVM (Ethereum / BSC / Arbitrum / Polygon)
-      const ethereumProvider = typeof window !== 'undefined' && (window as any).ethereum;
-      if (!ethereumProvider) {
-        return {
-          success: false,
-          txHash: '',
-          message: `Un portefeuille Web3 EVM (ex: MetaMask / Rabby / TrustWallet) doit être installé et connecté pour exécuter des swaps réels sur la chaîne ${fromToken.chain}.`,
-          errorCode: 'WALLET_NOT_CONNECTED'
-        };
-      }
+      // Swaps EVM : routage réel BSC via PancakeSwap V2 Router, fail-closed sur les chaînes sans calldata signé
+      if (fromToken.chain === 'BSC' && toToken.chain === 'BSC') {
+        const WBNB_BSC = '0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c';
+        const USDT_BSC = '0x55d398326f99059fF775485246999027B3197955';
+        const ZERO_ADDR = '0x0000000000000000000000000000000000000000';
+        const resolvedIn = fromToken.address === ZERO_ADDR || fromToken.symbol === 'BNB' ? WBNB_BSC : fromToken.address;
+        const resolvedOut = toToken.address === ZERO_ADDR || toToken.symbol === 'BNB'
+          ? WBNB_BSC
+          : (toToken.symbol === 'USDT' || toToken.symbol === 'USDC' ? USDT_BSC : toToken.address);
 
-      try {
-        const accounts = await ethereumProvider.request({ method: 'eth_accounts' });
-        if (!accounts || accounts.length === 0) {
+        const pcsRes = await executePancakeSwap({
+          tokenIn: resolvedIn,
+          tokenOut: resolvedOut,
+          amountIn: amount,
+          slippageTolerancePct: 1.0,
+        });
+
+        if (pcsRes.success && pcsRes.txHash) {
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new Event('web3_wallet_updated'));
+          }
           return {
-            success: false,
-            txHash: '',
-            message: `Aucun compte EVM déverrouillé. Veuillez déverrouiller MetaMask pour valider la transaction réelle sur ${fromToken.chain}.`,
-            errorCode: 'WALLET_NOT_CONNECTED'
+            success: true,
+            txHash: pcsRes.txHash,
+            explorerUrl: pcsRes.explorerUrl || getExplorerTxUrl('BSC', pcsRes.txHash),
+            message: `Swap réel confirmé sur BSC (PancakeSwap V2) ! ${amount} ${fromToken.symbol} ➔ ${quote.outAmount} ${toToken.symbol}. Tx Hash: ${pcsRes.txHash.slice(0, 16)}...`
           };
         }
 
-        const txParams = {
-          from: accounts[0],
-          to: '0x1111111254EEB25477B68fb85Ed929f73A960582', // 1inch Aggregator v5 router
-          value: fromToken.symbol === 'ETH' || fromToken.symbol === 'BNB' || fromToken.symbol === 'MATIC'
-            ? '0x' + Math.floor(amount * 1e18).toString(16)
-            : '0x0',
-          data: '0x'
-        };
-
-        const txHash = await ethereumProvider.request({
-          method: 'eth_sendTransaction',
-          params: [txParams]
-        });
-
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new Event('web3_wallet_updated'));
-        }
-
-        return {
-          success: true,
-          txHash,
-          explorerUrl: getExplorerTxUrl(fromToken.chain, txHash),
-          message: `Swap réel confirmé sur ${fromToken.chain} ! ${amount} ${fromToken.symbol} ➔ ${quote.outAmount} ${toToken.symbol}. Tx Hash: ${txHash.slice(0, 16)}...`
-        };
-      } catch (evmErr: any) {
-        const isReject = evmErr?.code === 4001 || /reject|cancel|refus/i.test(evmErr?.message || '');
         return {
           success: false,
           txHash: '',
-          message: `Erreur lors de l'exécution du swap réel EVM : ${evmErr?.message || evmErr}`,
-          errorCode: isReject ? 'USER_REJECTED' : 'RPC_ERROR'
+          message: pcsRes.error || 'Échec du swap réel sur PancakeSwap (BSC).',
+          errorCode: pcsRes.errorCode || 'RPC_ERROR'
         };
       }
+
+      return {
+        success: false,
+        txHash: '',
+        message: `Swap on-chain direct non supporté sur ${fromToken.chain} sans agrégateur EVM signé (protection anti-perte de fonds : aucune transaction calldata vide autorisée). Utilisez Solana (Jupiter) ou BSC (PancakeSwap).`,
+        errorCode: 'RPC_ERROR'
+      };
     }
   }
 

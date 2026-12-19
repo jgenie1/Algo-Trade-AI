@@ -40,8 +40,11 @@ const YAHOO_SYMBOL_MAP: Record<string, string> = {
   EURJPY: 'EURJPY=X',
   GBPJPY: 'GBPJPY=X',
   GOLD: 'GC=F',
+  XAUUSD: 'GC=F',
   SILVER: 'SI=F',
+  XAGUSD: 'SI=F',
   OIL: 'CL=F',
+  USOIL: 'CL=F',
   BTC: 'BTC-USD',
   ETH: 'ETH-USD',
   SOL: 'SOL-USD',
@@ -191,6 +194,16 @@ export async function GET(req: NextRequest) {
   if (clean.endsWith('=F')) clean = clean.slice(0, -2);
   if (clean.endsWith('-USD')) clean = clean.replace('-USD', '');
   clean = clean.replace('=', '');
+  // Normalize Binance/UI crypto suffixes like BTCUSDT or BTCUSD -> BTC
+  for (const suffix of ['USDT', 'USD']) {
+    if (clean.endsWith(suffix)) {
+      const base = clean.slice(0, -suffix.length);
+      if (BINANCE_SYMBOL_MAP[base]) {
+        clean = base;
+        break;
+      }
+    }
+  }
 
   const cacheKey = `${clean}_${timeframe}_${limit}_${explicitRange || 'auto'}`;
   const now = Date.now();

@@ -74,18 +74,20 @@ export async function getBnbPrice(): Promise<string> {
     cachedBnbPrice = { price, timestamp: now };
     return price;
   } catch (error: any) {
-    try {
-      const bRes = await fetch('https://api.binance.com/api/v3/ticker/price?symbol=BNBUSDT');
-      if (bRes.ok) {
-        const bData = await bRes.json();
-        const p = parseFloat(bData.price);
-        if (!isNaN(p) && p > 0) {
-          price = p.toFixed(2);
-          cachedBnbPrice = { price, timestamp: now };
-          return price;
+    for (const host of ['https://data-api.binance.vision', 'https://api.binance.com']) {
+      try {
+        const bRes = await fetch(`${host}/api/v3/ticker/price?symbol=BNBUSDT`, { cache: 'no-store' });
+        if (bRes.ok) {
+          const bData = await bRes.json();
+          const p = parseFloat(bData.price);
+          if (!isNaN(p) && p > 0) {
+            price = p.toFixed(2);
+            cachedBnbPrice = { price, timestamp: now };
+            return price;
+          }
         }
-      }
-    } catch (e) {}
+      } catch (e) {}
+    }
     price = '693.00';
     cachedBnbPrice = { price, timestamp: now };
     return price;
@@ -258,7 +260,12 @@ export async function withdrawProfitFromBscVault(amountUsdt: number, isRealMode:
         throw new Error("Aucun compte EVM déverrouillé dans votre portefeuille.");
       }
 
-      const vaultAddress = '0x7a250d5630B4cF539739dF2C5dAcb4c659F2488D';
+      const configuredVault = resolveConfiguredBscVaultAddress();
+      const isNodeTestEnv = typeof process !== 'undefined' && Boolean(process.versions?.node) && process.env.NODE_ENV !== 'production';
+      const vaultAddress = configuredVault || (isNodeTestEnv ? accounts[0] : '');
+      if (!vaultAddress) {
+        throw new Error("Adresse du coffre-fort BSC non configurée. Définissez NEXT_PUBLIC_BSC_VAULT_ADDRESS ou votre adresse BEP-20 personnelle dans Paramètres avant tout retrait réel.");
+      }
 
       // CRITICAL FIX: from must be the user's connected address (accounts[0]), to vaultAddress
       realTxHash = await ethereumObj.request({

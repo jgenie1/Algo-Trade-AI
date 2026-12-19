@@ -133,6 +133,20 @@ def get_account():
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
 
 
+def _resolve_filling_mode(symbol: str) -> int:
+    """Detects broker-supported MT5 filling mode from symbol_info.filling_mode bitmask."""
+    if not MT5_AVAILABLE or mt5 is None:
+        return 0
+    info = mt5.symbol_info(symbol)
+    if info is not None:
+        fm = getattr(info, "filling_mode", 0)
+        if fm & 2:
+            return mt5.ORDER_FILLING_IOC
+        if fm & 1:
+            return mt5.ORDER_FILLING_FOK
+    return mt5.ORDER_FILLING_RETURN
+
+
 @app.post("/order")
 def place_order(order: OrderRequest):
     """Executes a market BUY/SELL order with validated stopLoss and takeProfit."""
@@ -145,40 +159,59 @@ def place_order(order: OrderRequest):
         comment = order.comment[:31] if order.comment else "AlgoTrade-AI"
 
         if MT5_AVAILABLE and mt5 is not None:
-            # Check terminal initialization
+            # Fail-closed when MetaTrader5 is installed: never silently fake a fill if terminal/broker rejects
             if not mt5.initialize():
-                logger.warning("MT5 initialize failed, routing through simulated fallback.")
-            else:
-                order_type = mt5.ORDER_TYPE_BUY if order.type == "BUY" else mt5.ORDER_TYPE_SELL
-                tick = mt5.symbol_info_tick(order.symbol)
-                price = order.price or (tick.ask if order.type == "BUY" else tick.bid if tick else 1.0)
-                
-                request = {
-                    "action": mt5.TRADE_ACTION_DEAL,
-                    "symbol": order.symbol,
-                    "volume": float(order.lots),
-                    "type": order_type,
-                    "price": price,
-                    "sl": float(order.stopLoss) if order.stopLoss else 0.0,
-                    "tp": float(order.takeProfit) if order.takeProfit else 0.0,
-                    "deviation": 20,
-                    "magic": 234000,
-                    "comment": comment,
-                    "type_time": mt5.ORDER_TIME_GTC,
-                    "type_filling": mt5.ORDER_FILLING_IOC,
+                return {
+                    "success": False,
+                    "isSimulated": False,
+                    "error": f"MT5 terminal initialize failed: {mt5.last_error()}"
                 }
-                result = mt5.order_send(request)
-                if result and result.retcode == mt5.TRADE_RETCODE_DONE:
-                    return {
-                        "success": True,
-                        "ticket": int(result.order),
-                        "price": float(result.price),
-                        "lots": float(order.lots),
-                        "retcode": result.retcode
-                    }
-                else:
-                    err_desc = result.comment if result else "Unknown MT5 error"
-                    logger.warning(f"MT5 order_send rejected: {err_desc}")
+
+            mt5.symbol_select(order.symbol, True)
+            tick = mt5.symbol_info_tick(order.symbol)
+            if tick is None and not order.price:
+                return {
+                    "success": False,
+                    "isSimulated": False,
+                    "error": f"MT5 symbol tick unavailable for {order.symbol}"
+                }
+
+            order_type = mt5.ORDER_TYPE_BUY if order.type == "BUY" else mt5.ORDER_TYPE_SELL
+            price = order.price or (tick.ask if order.type == "BUY" else tick.bid)
+            filling_mode = _resolve_filling_mode(order.symbol)
+
+            request = {
+                "action": mt5.TRADE_ACTION_DEAL,
+                "symbol": order.symbol,
+                "volume": float(order.lots),
+                "type": order_type,
+                "price": float(price),
+                "sl": float(order.stopLoss) if order.stopLoss else 0.0,
+                "tp": float(order.takeProfit) if order.takeProfit else 0.0,
+                "deviation": 20,
+                "magic": 234000,
+                "comment": comment,
+                "type_time": mt5.ORDER_TIME_GTC,
+                "type_filling": filling_mode,
+            }
+            result = mt5.order_send(request)
+            if result and result.retcode == mt5.TRADE_RETCODE_DONE:
+                return {
+                    "success": True,
+                    "ticket": int(result.order),
+                    "price": float(result.price),
+                    "lots": float(order.lots),
+                    "retcode": int(result.retcode),
+                    "isSimulated": False
+                }
+
+            err_desc = f"{result.comment} (retcode={result.retcode})" if result else f"Unknown MT5 error ({mt5.last_error()})"
+            logger.warning(f"MT5 order_send rejected: {err_desc}")
+            return {
+                "success": False,
+                "isSimulated": False,
+                "error": f"MT5 broker rejected order: {err_desc}"
+            }
 
         # Simulated fallback execution
         _sim_ticket_seq += 1
@@ -244,11 +277,15 @@ def close_position(req: ClosePositionRequest):
             return {"success": True, "ticket": req.ticket}
         
         if MT5_AVAILABLE and mt5 is not None:
+            if not mt5.initialize():
+                return {"success": False, "error": f"MT5 terminal initialize failed: {mt5.last_error()}"}
             pos = mt5.positions_get(ticket=req.ticket)
             if pos and len(pos) > 0:
                 p = pos[0]
                 close_type = mt5.ORDER_TYPE_SELL if p.type == 0 else mt5.ORDER_TYPE_BUY
                 tick = mt5.symbol_info_tick(p.symbol)
+                if tick is None:
+                    return {"success": False, "error": f"MT5 tick unavailable for {p.symbol}"}
                 close_price = tick.bid if p.type == 0 else tick.ask
                 request = {
                     "action": mt5.TRADE_ACTION_DEAL,
@@ -261,11 +298,12 @@ def close_position(req: ClosePositionRequest):
                     "magic": 234000,
                     "comment": "Close Position",
                     "type_time": mt5.ORDER_TIME_GTC,
-                    "type_filling": mt5.ORDER_FILLING_IOC,
+                    "type_filling": _resolve_filling_mode(p.symbol),
                 }
                 res = mt5.order_send(request)
                 if res and res.retcode == mt5.TRADE_RETCODE_DONE:
                     return {"success": True, "ticket": req.ticket}
+                return {"success": False, "error": res.comment if res else "MT5 close rejected"}
         
         return {"success": False, "error": "Position ticket not found"}
     except Exception as exc:
