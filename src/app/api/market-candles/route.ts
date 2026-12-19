@@ -279,53 +279,56 @@ export async function GET(req: NextRequest) {
       if (!candidateTickers.includes(clean)) candidateTickers.push(clean);
 
       const hosts = ['https://query1.finance.yahoo.com', 'https://query2.finance.yahoo.com'];
-      for (const host of hosts) {
-        for (const ticker of candidateTickers) {
-          try {
-            const yRes = await fetch(
-              `${host}/v8/finance/chart/${encodeURIComponent(ticker)}?interval=${yInterval}&range=${yRange}`,
-              {
-                headers: { 'User-Agent': getRandomUserAgent(), Accept: 'application/json' },
-                cache: 'no-store',
-                signal: AbortSignal.timeout(10000),
-              }
-            );
-            if (yRes.ok) {
-              const yData = await yRes.json();
-              const resultObj = yData?.chart?.result?.[0];
-              const timestamps: number[] = resultObj?.timestamp || [];
-              const quoteObj = resultObj?.indicators?.quote?.[0];
-              if (Array.isArray(timestamps) && quoteObj && Array.isArray(quoteObj.close) && timestamps.length > 0) {
-                let validCandles: Candle[] = [];
-                for (let i = 0; i < timestamps.length; i++) {
-                  const c = quoteObj.close[i];
-                  if (c !== null && c !== undefined && !isNaN(c) && c > 0) {
-                    validCandles.push({
-                      time: timestamps[i],
-                      open: quoteObj.open[i] ?? c,
-                      high: quoteObj.high[i] ?? c,
-                      low: quoteObj.low[i] ?? c,
-                      close: c,
-                      volume: quoteObj.volume?.[i] || 100,
+      const candidateRanges = yRange === '1d' || yRange === '5d' ? [yRange, '1mo'] : [yRange];
+      for (const rangeOpt of candidateRanges) {
+        for (const host of hosts) {
+          for (const ticker of candidateTickers) {
+            try {
+              const yRes = await fetch(
+                `${host}/v8/finance/chart/${encodeURIComponent(ticker)}?interval=${yInterval}&range=${rangeOpt}`,
+                {
+                  headers: { 'User-Agent': getRandomUserAgent(), Accept: 'application/json' },
+                  cache: 'no-store',
+                  signal: AbortSignal.timeout(10000),
+                }
+              );
+              if (yRes.ok) {
+                const yData = await yRes.json();
+                const resultObj = yData?.chart?.result?.[0];
+                const timestamps: number[] = resultObj?.timestamp || [];
+                const quoteObj = resultObj?.indicators?.quote?.[0];
+                if (Array.isArray(timestamps) && quoteObj && Array.isArray(quoteObj.close) && timestamps.length > 0) {
+                  let validCandles: Candle[] = [];
+                  for (let i = 0; i < timestamps.length; i++) {
+                    const c = quoteObj.close[i];
+                    if (c !== null && c !== undefined && !isNaN(c) && c > 0) {
+                      validCandles.push({
+                        time: timestamps[i],
+                        open: quoteObj.open[i] ?? c,
+                        high: quoteObj.high[i] ?? c,
+                        low: quoteObj.low[i] ?? c,
+                        close: c,
+                        volume: quoteObj.volume?.[i] || 100,
+                      });
+                    }
+                  }
+                  if (needs4hResample) validCandles = resample1hTo4h(validCandles);
+                  if (validCandles.length > 0) {
+                    const sliced = validCandles.slice(-limit);
+                    const ttlMs = limit <= 100 ? 20_000 : 300_000;
+                    serverCandleCache.set(cacheKey, {
+                      candles: sliced,
+                      source: 'yahoo',
+                      timestamp: now,
+                      expiresAt: now + ttlMs,
                     });
+                    return { candles: sliced, source: 'yahoo' };
                   }
                 }
-                if (needs4hResample) validCandles = resample1hTo4h(validCandles);
-                if (validCandles.length > 0) {
-                  const sliced = validCandles.slice(-limit);
-                  const ttlMs = limit <= 100 ? 20_000 : 300_000;
-                  serverCandleCache.set(cacheKey, {
-                    candles: sliced,
-                    source: 'yahoo',
-                    timestamp: now,
-                    expiresAt: now + ttlMs,
-                  });
-                  return { candles: sliced, source: 'yahoo' };
-                }
               }
+            } catch (e) {
+              // Try next candidate ticker or host
             }
-          } catch (e) {
-            // Try next candidate ticker or host
           }
         }
       }

@@ -174,8 +174,10 @@ export default function ReserveVaultCard({ solanaBalance: propSolBalance }: Rese
 
     setIsProcessing(true);
     try {
-      // Execute Cross-Chain Transfer route calculation & execution
-      await executeCrossChainTransfer('SOLANA', 'BSC', amt, 'USDT', isReal);
+      // En mode DÉMO, aperçu du bridge cross-chain ; en mode RÉEL, dépôt direct vers votre adresse BEP-20 BSC via MetaMask
+      if (!isReal) {
+        await executeCrossChainTransfer('SOLANA', 'BSC', amt, 'USDT', false);
+      }
       const depositRes = await depositProfitToBscVault(amt, isReal);
 
       refreshBscStatus();
@@ -487,7 +489,9 @@ export default function ReserveVaultCard({ solanaBalance: propSolBalance }: Rese
           <div className="bg-yellow-500/10 border border-yellow-500/20 p-4 rounded-xl flex items-center justify-between">
             <div>
               <span className="text-xs font-bold text-yellow-300 font-headline block">Coffre de Profit BEP-20 (BSC)</span>
-              <span className="text-[11px] text-white/50 font-mono block">Contrat: {bscStatus?.bscContractAddress || '0x7a25...2488D'}</span>
+              <span className="text-[11px] text-white/50 font-mono block">
+                Adresse coffre: {bscStatus?.bscContractAddress && bscStatus.bscContractAddress !== 'NON_CONFIGURÉ' ? bscStatus.bscContractAddress : 'Non configurée (Paramètres → Coffre BSC)'}
+              </span>
             </div>
             <div className="text-right">
               <div className="text-2xl font-black text-yellow-400 font-headline">

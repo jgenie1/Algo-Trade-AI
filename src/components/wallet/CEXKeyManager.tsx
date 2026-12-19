@@ -5,10 +5,10 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { dispatchAlert } from '@/services/notificationService';
-import { CheckCircle2,Eye,EyeOff,KeyRound,RefreshCw,XCircle } from 'lucide-react';
-import React,{ useEffect,useState } from 'react';
+import { CheckCircle2, Eye, EyeOff, KeyRound, RefreshCw, XCircle } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
 
-import { decryptSensitiveData,encryptSensitiveData } from '@/lib/cryptoStorage';
+import { decryptSensitiveData, encryptSensitiveData } from '@/lib/cryptoStorage';
 import { saveBinanceAgentConfig } from '@/services/binanceMcpService';
 
 export interface CEXCredentials {
@@ -17,12 +17,13 @@ export interface CEXCredentials {
   apiSecret: string;
   passphrase?: string;
   isTestnet: boolean;
+  region?: 'GLOBAL' | 'US' | 'TESTNET';
   isConnected: boolean;
 }
 
 export default function CEXKeyManager() {
   const [exchangeKeys, setExchangeKeys] = useState<Record<string, CEXCredentials>>({
-    binance: { exchange: 'binance', apiKey: '', apiSecret: '', isTestnet: false, isConnected: false },
+    binance: { exchange: 'binance', apiKey: '', apiSecret: '', isTestnet: false, region: 'GLOBAL', isConnected: false },
     bybit: { exchange: 'bybit', apiKey: '', apiSecret: '', isTestnet: false, isConnected: false },
     okx: { exchange: 'okx', apiKey: '', apiSecret: '', passphrase: '', isTestnet: false, isConnected: false },
     coinbase: { exchange: 'coinbase', apiKey: '', apiSecret: '', isTestnet: false, isConnected: false }
@@ -54,10 +55,12 @@ export default function CEXKeyManager() {
       const encrypted = await encryptSensitiveData(JSON.stringify(exchangeKeys));
       localStorage.setItem('algo_trade_cex_keys', encrypted);
       if (exchangeKeys.binance) {
+        const reg = exchangeKeys.binance.region || (exchangeKeys.binance.isTestnet ? 'TESTNET' : 'GLOBAL');
         saveBinanceAgentConfig({
           apiKey: exchangeKeys.binance.apiKey,
           apiSecret: exchangeKeys.binance.apiSecret,
-          isTestnet: exchangeKeys.binance.isTestnet
+          isTestnet: reg === 'TESTNET' || exchangeKeys.binance.isTestnet,
+          region: reg,
         });
       }
       window.dispatchEvent(new Event('storage'));
@@ -84,40 +87,63 @@ export default function CEXKeyManager() {
     }
 
     try {
-      let pingUrl = '';
       if (activeTab === 'binance') {
-        pingUrl = currentKey.isTestnet ? 'https://testnet.binance.vision/api/v3/ping' : 'https://api.binance.com/api/v3/ping';
-      } else if (activeTab === 'bybit') {
-        pingUrl = 'https://api.bybit.com/v5/market/time';
-      } else if (activeTab === 'okx') {
-        pingUrl = 'https://www.okx.com/api/v5/public/time';
-      } else {
-        pingUrl = 'https://api.coinbase.com/v2/time';
+        const region = currentKey.region || (currentKey.isTestnet ? 'TESTNET' : 'GLOBAL');
+        const res = await fetch('/api/binance', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          cache: 'no-store',
+          body: JSON.stringify({
+            action: 'get_account',
+            apiKey: currentKey.apiKey.trim(),
+            apiSecret: currentKey.apiSecret.trim(),
+            isTestnet: region === 'TESTNET' || currentKey.isTestnet,
+            region,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.success) {
+          throw new Error(data?.error || `Authentification Binance refusée (HTTP ${res.status})`);
+        }
+
+        const updated = {
+          ...exchangeKeys,
+          binance: { ...currentKey, region, isTestnet: region === 'TESTNET', isConnected: true }
+        };
+        setExchangeKeys(updated);
+        if (typeof window !== 'undefined') {
+          const encrypted = await encryptSensitiveData(JSON.stringify(updated));
+          localStorage.setItem('algo_trade_cex_keys', encrypted);
+          saveBinanceAgentConfig({
+            apiKey: currentKey.apiKey.trim(),
+            apiSecret: currentKey.apiSecret.trim(),
+            isTestnet: region === 'TESTNET',
+            region,
+          });
+        }
+
+        const freeUsdt = Number(data.account?.freeBalanceUsdt ?? 0).toFixed(2);
+        const canTrade = data.account?.canTrade ? 'Trading autorisé' : 'Lecture seule';
+        setIsTesting(false);
+        setTestResult({
+          success: true,
+          message: `Clés BINANCE (${region}) authentifiées via HMAC-SHA256 ! ${canTrade} | Solde libre: $${freeUsdt} USDT.`
+        });
+
+        dispatchAlert(
+          `Connexion Exchange BINANCE (${region})`,
+          `Authentification HMAC-SHA256 confirmée (${canTrade}, solde libre $${freeUsdt} USDT).`,
+          'TEST'
+        );
+        return;
       }
 
-      const res = await fetch(pingUrl, { cache: 'no-store' });
-      if (!res.ok) {
-        throw new Error(`Serveur API ${activeTab.toUpperCase()} a répondu avec le statut ${res.status}`);
-      }
-
-      const updated = {
-        ...exchangeKeys,
-        [activeTab]: { ...currentKey, isConnected: true }
-      };
-      setExchangeKeys(updated);
-      if (typeof window !== 'undefined') {
-        const encrypted = await encryptSensitiveData(JSON.stringify(updated));
-        localStorage.setItem('algo_trade_cex_keys', encrypted);
-      }
-
+      // Pour Bybit / OKX / Coinbase : aucun endpoint d'exécution signée HMAC côté serveur n'est encore câblé.
       setIsTesting(false);
-      setTestResult({ success: true, message: `Connexion API à ${activeTab.toUpperCase()} établie et vérifiée sur les serveurs réels !` });
-
-      dispatchAlert(
-        `Connexion Exchange ${activeTab.toUpperCase()}`,
-        `Les clés API pour ${activeTab.toUpperCase()} ont été validées avec succès sur l'API réseau officielle.`,
-        'TEST'
-      );
+      setTestResult({
+        success: false,
+        message: `Authentification signée non encore implémentée pour ${activeTab.toUpperCase()} (seul BINANCE dispose d'une signature HMAC-SHA256 serveur et d'une exécution réelle active).`
+      });
     } catch (err: any) {
       setIsTesting(false);
       setTestResult({ success: false, message: `Échec de vérification API ${activeTab.toUpperCase()} : ${err.message || 'Impossible de joindre le serveur API.'}` });
@@ -135,7 +161,7 @@ export default function CEXKeyManager() {
             Gestionnaire De Clés API Exchanges Centralisés (CEX)
           </h3>
           <p className="text-xs text-white/40 mt-0.5 font-body">
-            Connectez vos comptes Binance, Bybit, OKX ou Coinbase pour exécuter vos ordres et bots directement on-chain et CEX.
+            Connectez votre compte Binance (signature HMAC-SHA256 côté serveur) pour exécuter vos ordres et bots réels.
           </p>
         </div>
 
@@ -152,8 +178,8 @@ export default function CEXKeyManager() {
             type="button"
             onClick={() => { setActiveTab(ex); setTestResult(null); }}
             className={`px-4 py-2 rounded-xl text-xs font-headline font-bold uppercase transition-all flex items-center gap-2 ${
-              activeTab === ex 
-                ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40' 
+              activeTab === ex
+                ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
                 : 'bg-white/5 text-white/60 hover:bg-white/10'
             }`}
           >
@@ -166,6 +192,36 @@ export default function CEXKeyManager() {
       </div>
 
       <div className="space-y-4 font-body">
+        {activeTab === 'binance' && (
+          <div className="space-y-1.5">
+            <label className="text-[10px] font-bold uppercase text-white/50 font-headline">
+              Région / Environnement Binance
+            </label>
+            <div className="grid grid-cols-3 gap-2">
+              {(['GLOBAL', 'US', 'TESTNET'] as const).map((reg) => {
+                const activeReg = current.region || (current.isTestnet ? 'TESTNET' : 'GLOBAL');
+                return (
+                  <button
+                    key={reg}
+                    type="button"
+                    onClick={() => setExchangeKeys({
+                      ...exchangeKeys,
+                      binance: { ...current, region: reg, isTestnet: reg === 'TESTNET' }
+                    })}
+                    className={`h-9 rounded-xl text-[11px] font-headline font-bold uppercase border transition-all ${
+                      activeReg === reg
+                        ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40'
+                        : 'bg-white/5 text-white/50 border-white/10 hover:text-white'
+                    }`}
+                  >
+                    {reg === 'GLOBAL' ? 'Binance Global' : reg === 'US' ? 'Binance.US' : 'Testnet'}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         <div className="space-y-1.5">
           <label className="text-[10px] font-bold uppercase text-white/50 font-headline">
             Clé API ({activeTab.toUpperCase()} API Key)
@@ -227,8 +283,8 @@ export default function CEXKeyManager() {
 
         {testResult && (
           <div className={`p-3 rounded-xl border text-xs font-headline font-bold flex items-center gap-2 ${
-            testResult.success 
-              ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400' 
+            testResult.success
+              ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400'
               : 'bg-rose-500/15 border-rose-500/30 text-rose-400'
           }`}>
             {testResult.success ? <CheckCircle2 className="h-4 w-4" /> : <XCircle className="h-4 w-4" />}
@@ -245,7 +301,7 @@ export default function CEXKeyManager() {
             className="w-full sm:w-auto h-10 px-5 bg-white/5 hover:bg-white/10 text-cyan-300 border-cyan-500/30 rounded-xl text-xs font-bold font-headline flex items-center gap-2"
           >
             <RefreshCw className={`h-4 w-4 ${isTesting ? 'animate-spin' : ''}`} />
-            {isTesting ? 'Vérification...' : 'Tester Connexion API'}
+            {isTesting ? 'Authentification...' : 'Tester Connexion API'}
           </Button>
 
           <Button

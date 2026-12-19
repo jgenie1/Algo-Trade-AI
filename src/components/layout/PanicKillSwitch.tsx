@@ -11,7 +11,9 @@ import {
 } from "@/components/ui/dialog";
 import { useAppState } from '@/context/AppContext';
 import { getRealMarketBasePrice,isRealOnChainPosition } from '@/lib/utils';
+import { getBinanceAgentConfig } from '@/services/binanceMcpService';
 import { dispatchAlert } from '@/services/notificationService';
+import { closeRealMt5Position } from '@/services/realExecutionRouter';
 import { AlertOctagon,CheckCircle2,RefreshCw,ShieldAlert } from 'lucide-react';
 import { useState } from 'react';
 
@@ -29,6 +31,7 @@ export default function PanicKillSwitch() {
   const [isOpen, setIsOpen] = useState(false);
   const [isExecuting, setIsExecuting] = useState(false);
   const [isDone, setIsDone] = useState(false);
+  const [resultSummary, setResultSummary] = useState<string>('');
 
   const safePositions = Array.isArray(activePositions) ? activePositions : [];
   const modePositions = safePositions.filter(pos => (isRealOnChainPosition(pos) ? 'REAL' : 'DEMO') === tradingMode);
@@ -37,14 +40,15 @@ export default function PanicKillSwitch() {
 
   const handleExecuteKillSwitch = async () => {
     setIsExecuting(true);
-
-    await new Promise(resolve => setTimeout(resolve, 800));
+    setResultSummary('');
 
     // 1. Déclencher la fermeture sécurisée via le moteur de trading (liquidation on-chain réelle + apprentissage IA)
     const eventDetail = { mode: tradingMode, handled: false };
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('trigger_panic_kill_switch', { detail: eventDetail }));
     }
+
+    let summaryMsg = '';
 
     // Fallback de clôture locale uniquement pour le mode DEMO lorsque useTradingEngine n'est pas monté sur la page actuelle
     if (tradingMode === 'DEMO' && !eventDetail.handled) {
@@ -79,10 +83,74 @@ export default function PanicKillSwitch() {
         setClosedPositions(prev => [...demoPositionsToClose, ...prev]);
       }
       setActivePositions(prev => (Array.isArray(prev) ? prev : []).filter(pos => isRealOnChainPosition(pos)));
+      summaryMsg = `${demoPositionsToClose.length} position(s) DÉMO fermée(s) et ${modeRunningBots.length} bot(s) mis en pause.`;
     } else if (tradingMode === 'REAL') {
+      let mt5Closed = 0;
+      let binanceStopped = false;
+      const closedIds = new Set<string>();
+
+      if (!eventDetail.handled) {
+        const realOpen = safePositions.filter(pos => isRealOnChainPosition(pos));
+        for (const pos of realOpen) {
+          if (pos.mt5Ticket) {
+            const res = await closeRealMt5Position(pos.mt5Ticket);
+            if (res.success) {
+              mt5Closed++;
+              closedIds.add(pos.id);
+            }
+          }
+        }
+        if (closedIds.size > 0) {
+          const now = Date.now();
+          const justClosed = realOpen.filter(p => closedIds.has(p.id)).map(p => ({
+            ...p,
+            closedAt: now,
+            closeTimestamp: now,
+            status: 'CLOSED' as const,
+            profit: typeof p.pnl === 'number' && !isNaN(p.pnl) ? p.pnl : 0,
+            pnl: typeof p.pnl === 'number' && !isNaN(p.pnl) ? p.pnl : 0,
+            mode: 'REAL' as const,
+          }));
+          setClosedPositions(prev => [...justClosed, ...prev]);
+          setActivePositions(prev => (Array.isArray(prev) ? prev : []).filter(p => !closedIds.has(p.id)));
+        }
+      }
+
+      // Annuler tous les ordres ouverts Binance Spot si des clés API sont configurées
+      const binCfg = getBinanceAgentConfig();
+      if (binCfg.apiKey && binCfg.apiSecret) {
+        try {
+          const res = await fetch('/api/binance', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'emergency_stop',
+              apiKey: binCfg.apiKey.trim(),
+              apiSecret: binCfg.apiSecret.trim(),
+              isTestnet: Boolean(binCfg.isTestnet),
+              region: binCfg.region || (binCfg.isTestnet ? 'TESTNET' : 'GLOBAL'),
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          binanceStopped = Boolean(res.ok && data?.success);
+        } catch {}
+      }
+
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new Event('web3_wallet_updated'));
       }
+
+      const remainingOnChain = !eventDetail.handled
+        ? safePositions.filter(pos => isRealOnChainPosition(pos) && !closedIds.has(pos.id)).length
+        : 0;
+      const parts: string[] = [`${modeRunningBots.length} bot(s) mis en pause`];
+      if (eventDetail.handled) parts.push('demande de liquidation transmise au terminal actif');
+      if (mt5Closed > 0) parts.push(`${mt5Closed} position(s) MT5 clôturée(s)`);
+      if (binanceStopped) parts.push('ordres ouverts Binance annulés');
+      if (remainingOnChain > 0) parts.push(`${remainingOnChain} position(s) on-chain restante(s) nécessitent une signature wallet sur /terminal`);
+      summaryMsg = parts.join(' • ') + '.';
+    } else {
+      summaryMsg = `Demande de clôture transmise au terminal actif et ${modeRunningBots.length} bot(s) mis en pause.`;
     }
 
     // 2. Mettre en pause tous les bots actifs du mode courant
@@ -96,11 +164,12 @@ export default function PanicKillSwitch() {
       return b;
     });
     setBots(stoppedBots);
+    setResultSummary(summaryMsg);
 
     // 3. Envoyer une alerte d'urgence Telegram & Discord
     await dispatchAlert(
       "🚨 ARRÊT D'URGENCE EXÉCUTÉ (PANIC KILL SWITCH)",
-      `Toutes les positions actives (${modePositions.length}) ont été fermées d'urgence et les bots (${modeRunningBots.length}) ont été mis en pause immédiate en mode ${tradingMode}. Le capital restant est mis en sécurité.`,
+      `Mode ${tradingMode} : ${summaryMsg}`,
       'STOP_LOSS'
     );
 
@@ -110,7 +179,7 @@ export default function PanicKillSwitch() {
     setTimeout(() => {
       setIsDone(false);
       setIsOpen(false);
-    }, 2500);
+    }, 3500);
   };
 
   return (
@@ -140,9 +209,9 @@ export default function PanicKillSwitch() {
               <div className="h-14 w-14 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center mx-auto border border-emerald-500/30">
                 <CheckCircle2 className="h-8 w-8" />
               </div>
-              <h3 className="text-lg font-extrabold text-white font-headline">Positions Fermées & Bots Stoppés !</h3>
+              <h3 className="text-lg font-extrabold text-white font-headline">Arrêt d&apos;Urgence Exécuté</h3>
               <p className="text-xs text-white/70">
-                Toutes vos positions actives ont été fermées et vos bots ont été mis en pause en sécurité.
+                {resultSummary || "Les bots ont été mis en pause et la demande de clôture a été traitée."}
               </p>
             </div>
           ) : (
