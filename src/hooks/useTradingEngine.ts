@@ -7,6 +7,7 @@ import { resolveLivePrice } from '@/lib/symbolUtils';
 import { formatSmartPnl,getRealMarketBasePrice,isRealOnChainPosition } from '@/lib/utils';
 import { getSessionSolanaPrivateKey } from '@/lib/sessionKeyStore';
 import { getLearningTelemetrySummary, getSymbolAdaptiveMultiplier, recordTradeTelemetry } from '@/services/aiClosedLoopLearningService';
+import { hydrateBinanceSecretFromVault } from '@/services/binanceMcpService';
 import { closeRealMt5Position, fetchLiveMt5Status, hasConfiguredBinanceKeys, normalizeBinanceSpotSymbol, placeRealBinanceOrder, placeRealMt5Order } from '@/services/realExecutionRouter';
 import { fetchCoinMarketCapQuotes } from '@/services/coinmarketcapService';
 import {
@@ -180,6 +181,7 @@ export function useTradingEngine() {
           if (active) mt5LiveReadyRef.current = false;
         });
     };
+    hydrateBinanceSecretFromVault().catch(() => {});
     probeMt5();
     const mt5Interval = setInterval(probeMt5, 60000);
     return () => {

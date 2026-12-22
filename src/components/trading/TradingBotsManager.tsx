@@ -176,7 +176,8 @@ export default function TradingBotsManager({
       localStorage.setItem('trade_sub_wallets', enc);
       setLocalSubWallets(updated);
     } catch {
-      localStorage.setItem('trade_sub_wallets', JSON.stringify(updated));
+      // Fail-closed: never persist unencrypted Solana private keys to localStorage
+      console.warn('[Security] WebCrypto unavailable: sub-wallets kept in memory only.');
       setLocalSubWallets(updated);
     }
   };

@@ -14,6 +14,7 @@ import { Slider } from '@/components/ui/slider';
 import { useAppState } from '@/context/AppContext';
 import { resolveLivePrice } from '@/lib/symbolUtils';
 import { cn,formatSolToUsdAndHtg,getRealMarketBasePrice } from '@/lib/utils';
+import { getBinanceAgentConfig,hydrateBinanceSecretFromVault } from '@/services/binanceMcpService';
 import { executeJupiterSwap,executeRealPumpTrade,fetchRealPumpCoins,SOLANA_TOKEN_MINTS } from '@/services/pumpFunService';
 import { fetchLiveMt5Status,hasConfiguredBinanceKeys,normalizeBinanceSpotSymbol,placeRealBinanceOrder,placeRealMt5Order } from '@/services/realExecutionRouter';
 import { getExplorerTxUrl } from '@/utils/explorerLinks';
@@ -63,8 +64,34 @@ export default function ManualOrderForm({
   const [trendingCoins, setTrendingCoins] = useState<any[]>([]);
   const [trendingCoinsError, setTrendingCoinsError] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [mt5LiveReady, setMt5LiveReady] = useState<boolean | null>(null);
+  const [binanceReady, setBinanceReady] = useState<boolean>(false);
+  const [binanceRegionLabel, setBinanceRegionLabel] = useState<string>('GLOBAL');
 
   const isSubmittingOrderRef = useRef(false);
+
+  React.useEffect(() => {
+    if (tradingMode !== 'REAL') return;
+    let active = true;
+    const refreshVenues = async () => {
+      await hydrateBinanceSecretFromVault();
+      if (!active) return;
+      const cfg = getBinanceAgentConfig();
+      setBinanceReady(hasConfiguredBinanceKeys());
+      setBinanceRegionLabel(cfg.region || (cfg.isTestnet ? 'TESTNET' : 'GLOBAL'));
+      const mt5 = await fetchLiveMt5Status();
+      if (active) setMt5LiveReady(mt5.liveReady);
+    };
+    refreshVenues();
+    const onConfigUpdate = () => { refreshVenues(); };
+    window.addEventListener('binance_agent_config_updated', onConfigUpdate);
+    window.addEventListener('storage', onConfigUpdate);
+    return () => {
+      active = false;
+      window.removeEventListener('binance_agent_config_updated', onConfigUpdate);
+      window.removeEventListener('storage', onConfigUpdate);
+    };
+  }, [tradingMode]);
 
   const matchingCoin = trendingCoins.find(c => {
     if (!selectedPair.startsWith('SOL:')) return false;
@@ -761,6 +788,37 @@ export default function ManualOrderForm({
           </>
         ) : (
           <>
+            {/* Live REAL-Mode Venue Readiness Bar */}
+            <div className="grid grid-cols-3 gap-1.5 text-[10px] font-mono">
+              <div className={cn(
+                "px-2 py-1.5 rounded-lg border flex items-center justify-between gap-1",
+                isSolanaWalletActive && solanaPubKey
+                  ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                  : "bg-white/5 border-white/10 text-white/40"
+              )}>
+                <span className="truncate font-bold">Solana</span>
+                <span className={cn("h-1.5 w-1.5 rounded-full shrink-0", isSolanaWalletActive && solanaPubKey ? "bg-emerald-400" : "bg-white/30")} />
+              </div>
+              <div className={cn(
+                "px-2 py-1.5 rounded-lg border flex items-center justify-between gap-1",
+                binanceReady
+                  ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                  : "bg-white/5 border-white/10 text-white/40"
+              )}>
+                <span className="truncate font-bold">{binanceReady ? `Bin.${binanceRegionLabel === 'GLOBAL' ? 'GLB' : binanceRegionLabel}` : 'Binance'}</span>
+                <span className={cn("h-1.5 w-1.5 rounded-full shrink-0", binanceReady ? "bg-emerald-400" : "bg-white/30")} />
+              </div>
+              <div className={cn(
+                "px-2 py-1.5 rounded-lg border flex items-center justify-between gap-1",
+                mt5LiveReady === true
+                  ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                  : "bg-amber-500/10 border-amber-500/25 text-amber-300/80"
+              )}>
+                <span className="truncate font-bold">{mt5LiveReady === true ? 'MT5 Live' : mt5LiveReady === false ? 'MT5 Off' : 'MT5...'}</span>
+                <span className={cn("h-1.5 w-1.5 rounded-full shrink-0", mt5LiveReady === true ? "bg-emerald-400" : "bg-amber-400")} />
+              </div>
+            </div>
+
             {/* Solana Custom CA Input */}
             <div className="space-y-3 bg-purple-950/10 border border-purple-500/15 p-4 rounded-xl">
               <div className="space-y-1.5">

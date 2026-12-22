@@ -80,12 +80,11 @@ const BINANCE_INTERVAL_MAP: Record<string, string> = {
 
 const USER_AGENTS = [
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
   'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
 ];
 
-function getRandomUserAgent(): string {
-  return USER_AGENTS[Math.floor(Math.random() * USER_AGENTS.length)];
+function getUserAgent(attempt: number): string {
+  return USER_AGENTS[attempt % USER_AGENTS.length];
 }
 
 function resample1hTo4h(hourlyCandles: Candle[]): Candle[] {
@@ -274,12 +273,17 @@ export async function GET(req: NextRequest) {
       // 3. Tier 2: Try Yahoo Finance Chart API with Multi-Host and Candidate Symbols
       const { interval: yInterval, range: yRange, needs4hResample } = resolveYahooRange(timeframe, limit, explicitRange);
       const candidateTickers: string[] = [];
-      if (YAHOO_SYMBOL_MAP[clean]) candidateTickers.push(YAHOO_SYMBOL_MAP[clean]);
-      if (clean.length === 6 && !candidateTickers.includes(`${clean}=X`)) candidateTickers.push(`${clean}=X`);
-      if (!candidateTickers.includes(clean)) candidateTickers.push(clean);
+      if (YAHOO_SYMBOL_MAP[clean]) {
+        // Strictly use the mapped futures/FX/crypto ticker so GOLD never falls back to NYSE:GOLD (Barrick Gold)
+        candidateTickers.push(YAHOO_SYMBOL_MAP[clean]);
+      } else {
+        if (clean.length === 6 && !candidateTickers.includes(`${clean}=X`)) candidateTickers.push(`${clean}=X`);
+        if (!candidateTickers.includes(clean)) candidateTickers.push(clean);
+      }
 
       const hosts = ['https://query1.finance.yahoo.com', 'https://query2.finance.yahoo.com'];
       const candidateRanges = yRange === '1d' || yRange === '5d' ? [yRange, '1mo'] : [yRange];
+      let uaAttempt = 0;
       for (const rangeOpt of candidateRanges) {
         for (const host of hosts) {
           for (const ticker of candidateTickers) {
@@ -287,7 +291,7 @@ export async function GET(req: NextRequest) {
               const yRes = await fetch(
                 `${host}/v8/finance/chart/${encodeURIComponent(ticker)}?interval=${yInterval}&range=${rangeOpt}`,
                 {
-                  headers: { 'User-Agent': getRandomUserAgent(), Accept: 'application/json' },
+                  headers: { 'User-Agent': getUserAgent(uaAttempt++), Accept: 'application/json' },
                   cache: 'no-store',
                   signal: AbortSignal.timeout(10000),
                 }

@@ -35,3 +35,17 @@ export function clearSessionSolanaPrivateKey(): void {
     } catch {}
   }
 }
+
+let inMemoryBinanceApiSecret = '';
+
+export function getSessionBinanceApiSecret(): string {
+  return inMemoryBinanceApiSecret;
+}
+
+export function setSessionBinanceApiSecret(secret: string): void {
+  inMemoryBinanceApiSecret = (secret || '').trim();
+}
+
+export function clearSessionBinanceApiSecret(): void {
+  inMemoryBinanceApiSecret = '';
+}

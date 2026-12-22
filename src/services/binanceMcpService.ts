@@ -11,6 +11,9 @@
  * - 1-Click Emergency Stop (Kill-Switch)
  */
 
+import { decryptSensitiveData } from '@/lib/cryptoStorage';
+import { getSessionBinanceApiSecret, setSessionBinanceApiSecret } from '@/lib/sessionKeyStore';
+
 export interface BinanceAgentConfig {
   mcpEndpoint: string;
   apiKey?: string;
@@ -89,7 +92,22 @@ export function getBinanceAgentConfig(): BinanceAgentConfig {
   try {
     const saved = localStorage.getItem(STORAGE_KEY_BINANCE_CONFIG);
     if (saved) {
-      return { ...JSON.parse(saved), mcpEndpoint: DEFAULT_MCP_ENDPOINT };
+      const parsed = JSON.parse(saved);
+      // Migrate & scrub any legacy plain-text apiSecret out of localStorage into ephemeral session memory
+      if (typeof parsed.apiSecret === 'string' && parsed.apiSecret.trim()) {
+        if (!getSessionBinanceApiSecret()) {
+          setSessionBinanceApiSecret(parsed.apiSecret.trim());
+        }
+        const { apiSecret: _scrubbed, ...safeToPersist } = parsed;
+        try {
+          localStorage.setItem(STORAGE_KEY_BINANCE_CONFIG, JSON.stringify(safeToPersist));
+        } catch {}
+      }
+      return {
+        ...parsed,
+        apiSecret: getSessionBinanceApiSecret() || undefined,
+        mcpEndpoint: DEFAULT_MCP_ENDPOINT,
+      };
     }
   } catch (e) {
     console.error('Erreur lecture config Binance Agent OS:', e);
@@ -97,6 +115,7 @@ export function getBinanceAgentConfig(): BinanceAgentConfig {
 
   return {
     mcpEndpoint: DEFAULT_MCP_ENDPOINT,
+    apiSecret: getSessionBinanceApiSecret() || undefined,
     isTestnet: false,
     maxAllocatedCapitalUsdt: 1000,
     emergencyStopActive: false,
@@ -106,16 +125,52 @@ export function getBinanceAgentConfig(): BinanceAgentConfig {
 }
 
 /**
- * Sauvegarde la configuration Binance Agent OS
+ * Sauvegarde la configuration Binance Agent OS (apiSecret conservé en mémoire de session uniquement, jamais en clair dans localStorage)
  */
 export function saveBinanceAgentConfig(config: Partial<BinanceAgentConfig>): BinanceAgentConfig {
   const current = getBinanceAgentConfig();
-  const updated = { ...current, ...config };
+  if (config.apiSecret !== undefined) {
+    setSessionBinanceApiSecret(config.apiSecret);
+  }
+  const updated = {
+    ...current,
+    ...config,
+    apiSecret: getSessionBinanceApiSecret() || undefined,
+  };
   if (typeof window !== 'undefined') {
-    localStorage.setItem(STORAGE_KEY_BINANCE_CONFIG, JSON.stringify(updated));
+    const { apiSecret: _omitSecret, ...safeToPersist } = updated;
+    localStorage.setItem(STORAGE_KEY_BINANCE_CONFIG, JSON.stringify(safeToPersist));
     window.dispatchEvent(new Event('binance_agent_config_updated'));
   }
   return updated;
+}
+
+/**
+ * Réhydrate le secret Binance en mémoire de session depuis le coffre AES-GCM-256 (`algo_trade_cex_keys`)
+ * si présent, sans jamais écrire le secret en clair dans localStorage.
+ */
+export async function hydrateBinanceSecretFromVault(): Promise<boolean> {
+  if (typeof window === 'undefined') return false;
+  if (getSessionBinanceApiSecret()) return true;
+  try {
+    const encrypted = localStorage.getItem('algo_trade_cex_keys');
+    if (!encrypted) return false;
+    const decrypted = await decryptSensitiveData(encrypted);
+    const parsed = JSON.parse(decrypted);
+    const bin = parsed?.binance;
+    if (bin?.apiSecret && typeof bin.apiSecret === 'string' && bin.apiSecret.trim().length >= 16) {
+      setSessionBinanceApiSecret(bin.apiSecret.trim());
+      if (bin.apiKey) {
+        saveBinanceAgentConfig({
+          apiKey: bin.apiKey.trim(),
+          isTestnet: Boolean(bin.isTestnet || bin.region === 'TESTNET'),
+          region: bin.region || (bin.isTestnet ? 'TESTNET' : 'GLOBAL'),
+        });
+      }
+      return true;
+    }
+  } catch {}
+  return false;
 }
 
 /**
@@ -123,21 +178,24 @@ export function saveBinanceAgentConfig(config: Partial<BinanceAgentConfig>): Bin
  */
 export async function testBinanceAgentOsLatency(isTestnet: boolean = false): Promise<{ isOnline: boolean; latencyMs: number; error?: string }> {
   const startTime = Date.now();
-  try {
-    const baseUrl = isTestnet 
-      ? 'https://testnet.binance.vision/api/v3/ping' 
-      : 'https://api.binance.com/api/v3/ping';
+  const hosts = isTestnet
+    ? ['https://testnet.binance.vision']
+    : ['https://data-api.binance.vision', 'https://api.binance.com'];
 
-    const res = await fetch(baseUrl, { cache: 'no-store' });
-    const latencyMs = Date.now() - startTime;
-
-    if (res.ok) {
-      return { isOnline: true, latencyMs };
+  let lastErr = 'Erreur réseau';
+  for (const host of hosts) {
+    try {
+      const res = await fetch(`${host}/api/v3/ping`, { cache: 'no-store' });
+      const latencyMs = Date.now() - startTime;
+      if (res.ok) {
+        return { isOnline: true, latencyMs };
+      }
+      lastErr = `Statut HTTP ${res.status}`;
+    } catch (e: any) {
+      lastErr = e.message || 'Erreur réseau';
     }
-    return { isOnline: false, latencyMs, error: `Statut HTTP ${res.status}` };
-  } catch (e: any) {
-    return { isOnline: false, latencyMs: Date.now() - startTime, error: e.message || 'Erreur réseau' };
   }
+  return { isOnline: false, latencyMs: Date.now() - startTime, error: lastErr };
 }
 
 /**
@@ -145,20 +203,22 @@ export async function testBinanceAgentOsLatency(isTestnet: boolean = false): Pro
  */
 export async function fetchBinanceLivePrice(symbol: string): Promise<number | null> {
   const formattedSymbol = symbol.replace('/', '').replace('-', '').replace('FX:', '').replace('SOL:', '').toUpperCase();
-  const pairWithUsdt = formattedSymbol.endsWith('USDT') || formattedSymbol.endsWith('USD') 
-    ? formattedSymbol 
+  const pairWithUsdt = formattedSymbol.endsWith('USDT') || formattedSymbol.endsWith('USD')
+    ? formattedSymbol
     : `${formattedSymbol}USDT`;
 
-  try {
-    const res = await fetch(`https://api.binance.com/api/v3/ticker/price?symbol=${pairWithUsdt}`, {
-      cache: 'no-store'
-    });
-    if (!res.ok) return null;
-    const data = await res.json();
-    return parseFloat(data.price);
-  } catch (e) {
-    return null;
+  for (const host of ['https://data-api.binance.vision', 'https://api.binance.com']) {
+    try {
+      const res = await fetch(`${host}/api/v3/ticker/price?symbol=${pairWithUsdt}`, {
+        cache: 'no-store'
+      });
+      if (!res.ok) continue;
+      const data = await res.json();
+      const parsed = parseFloat(data.price);
+      if (!isNaN(parsed) && parsed > 0) return parsed;
+    } catch {}
   }
+  return null;
 }
 
 /**
@@ -166,27 +226,29 @@ export async function fetchBinanceLivePrice(symbol: string): Promise<number | nu
  */
 export async function fetchBinanceKlines(symbol: string, interval: string = '1m', limit: number = 50): Promise<Array<{ time: number; open: number; high: number; low: number; close: number; volume: number }>> {
   const formattedSymbol = symbol.replace('/', '').replace('-', '').replace('FX:', '').replace('SOL:', '').toUpperCase();
-  const pairWithUsdt = formattedSymbol.endsWith('USDT') || formattedSymbol.endsWith('USD') 
-    ? formattedSymbol 
+  const pairWithUsdt = formattedSymbol.endsWith('USDT') || formattedSymbol.endsWith('USD')
+    ? formattedSymbol
     : `${formattedSymbol}USDT`;
 
-  try {
-    const res = await fetch(`https://api.binance.com/api/v3/klines?symbol=${pairWithUsdt}&interval=${interval}&limit=${limit}`, {
-      cache: 'no-store'
-    });
-    if (!res.ok) return [];
-    const data = await res.json();
-    return data.map((k: any) => ({
-      time: k[0],
-      open: parseFloat(k[1]),
-      high: parseFloat(k[2]),
-      low: parseFloat(k[3]),
-      close: parseFloat(k[4]),
-      volume: parseFloat(k[5]),
-    }));
-  } catch (e) {
-    return [];
+  for (const host of ['https://data-api.binance.vision', 'https://api.binance.com']) {
+    try {
+      const res = await fetch(`${host}/api/v3/klines?symbol=${pairWithUsdt}&interval=${interval}&limit=${limit}`, {
+        cache: 'no-store'
+      });
+      if (!res.ok) continue;
+      const data = await res.json();
+      if (!Array.isArray(data)) continue;
+      return data.map((k: any) => ({
+        time: k[0],
+        open: parseFloat(k[1]),
+        high: parseFloat(k[2]),
+        low: parseFloat(k[3]),
+        close: parseFloat(k[4]),
+        volume: parseFloat(k[5]),
+      }));
+    } catch {}
   }
+  return [];
 }
 
 /**
@@ -300,6 +362,7 @@ export async function executeBinanceAgentTrade(params: BinanceTradeOrderParams):
         apiKey: config.apiKey,
         apiSecret: config.apiSecret,
         isTestnet: config.isTestnet,
+        region: config.region || (config.isTestnet ? 'TESTNET' : 'GLOBAL'),
         order: params
       })
     });
@@ -335,7 +398,8 @@ export async function triggerBinanceEmergencyStop(): Promise<{ success: boolean;
         action: 'emergency_stop',
         apiKey: config.apiKey,
         apiSecret: config.apiSecret,
-        isTestnet: config.isTestnet
+        isTestnet: config.isTestnet,
+        region: config.region || (config.isTestnet ? 'TESTNET' : 'GLOBAL')
       })
     });
 
