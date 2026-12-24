@@ -6,7 +6,8 @@ import { saveBotLearnings } from '@/lib/firebase';
 import { resolveLivePrice } from '@/lib/symbolUtils';
 import { formatSmartPnl,getRealMarketBasePrice,isRealOnChainPosition } from '@/lib/utils';
 import { getSessionSolanaPrivateKey } from '@/lib/sessionKeyStore';
-import { getLearningTelemetrySummary, getSymbolAdaptiveMultiplier, recordTradeTelemetry } from '@/services/aiClosedLoopLearningService';
+import { getLearningTelemetrySummary, getStrategyLearningProfile, getSymbolAdaptiveMultiplier, recordTradeTelemetry } from '@/services/aiClosedLoopLearningService';
+import { evaluateSymbolIntelligence, type MarketIntelligenceSnapshot } from '@/services/marketIntelligenceService';
 import { hydrateBinanceSecretFromVault } from '@/services/binanceMcpService';
 import { closeRealMt5Position, fetchLiveMt5Status, hasConfiguredBinanceKeys, normalizeBinanceSpotSymbol, placeRealBinanceOrder, placeRealMt5Order } from '@/services/realExecutionRouter';
 import { fetchCoinMarketCapQuotes } from '@/services/coinmarketcapService';
@@ -166,6 +167,7 @@ export function useTradingEngine() {
   const [subWallets, setSubWallets] = useState<SubWallet[]>([]);
   const [isMounted, setIsMounted] = useState(false);
   const mt5LiveReadyRef = useRef(false);
+  const marketIntelSnapshotRef = useRef<MarketIntelligenceSnapshot | null>(null);
 
   // Fast unconditional mount flag + live MT5 bridge readiness probe
   useEffect(() => {
@@ -181,12 +183,25 @@ export function useTradingEngine() {
           if (active) mt5LiveReadyRef.current = false;
         });
     };
+    const probeIntel = () => {
+      fetch('/api/market-intelligence', { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (active && d?.success && d.snapshot) {
+            marketIntelSnapshotRef.current = d.snapshot;
+          }
+        })
+        .catch(() => {});
+    };
     hydrateBinanceSecretFromVault().catch(() => {});
     probeMt5();
+    probeIntel();
     const mt5Interval = setInterval(probeMt5, 60000);
+    const intelInterval = setInterval(probeIntel, 180000);
     return () => {
       active = false;
       clearInterval(mt5Interval);
+      clearInterval(intelInterval);
     };
   }, []);
 
@@ -1831,6 +1846,37 @@ export function useTradingEngine() {
               }
 
               if (signal) {
+                const cleanPairPre = currentPair.replace('FX:', '').replace('-USD', '').replace('=', '').replace('SOL:', '');
+
+                // 0. Adaptive Closed-Loop Cooldown (90m pause after 3 consecutive losses on this pair)
+                const learningProfile = getStrategyLearningProfile(bot.strategy, cleanPairPre);
+                if (learningProfile.isOnCooldown) {
+                  addBotLogRef.current(bot.id, bot.strategy, `[IA Apprentissage - Cooldown] Signal ${signal} sur ${cleanPairPre} SUSPENDU : ${learningProfile.cooldownReason}.`, 'info');
+                  continue;
+                }
+
+                // 0b. Live Sector Intelligence Gate (ForexFactory Blackout, Critical News, Sentiment Alignment)
+                const liveIntelSnap = marketIntelSnapshotRef.current;
+                if (liveIntelSnap) {
+                  const symIntel = evaluateSymbolIntelligence(cleanPairPre, liveIntelSnap);
+                  if (symIntel.eventBlackout) {
+                    const evNames = symIntel.blackoutEvents.map(e => `${e.country} ${e.title}`).join(', ');
+                    addBotLogRef.current(bot.id, bot.strategy, `[Calendrier Éco - Blackout] Signal ${signal} sur ${cleanPairPre} BLOQUÉ (±30m autour de : ${evNames}).`, 'info');
+                    continue;
+                  }
+                  if (signal === 'BUY' && symIntel.hardBlockBuy) {
+                    addBotLogRef.current(bot.id, bot.strategy, `[Alerte News Secteur] Achat sur ${cleanPairPre} BLOQUÉ : ${symIntel.hardBlockReason}.`, 'error');
+                    continue;
+                  }
+                  if ((signal === 'BUY' && symIntel.sentimentScore <= -40) || (signal === 'SELL' && symIntel.sentimentScore >= 40)) {
+                    addBotLogRef.current(bot.id, bot.strategy, `[Sentiment Secteur] Signal ${signal} sur ${cleanPairPre} filtré (news opposées : ${symIntel.bias}, score ${symIntel.sentimentScore}).`, 'info');
+                    continue;
+                  }
+                  if ((signal === 'BUY' && symIntel.sentimentScore >= 20) || (signal === 'SELL' && symIntel.sentimentScore <= -20)) {
+                    aiConfidenceScore = Math.min(100, aiConfidenceScore * 1.1);
+                  }
+                }
+
                 let learningBlocked = false;
                 let learningReason = '';
                 let isWinningPatternMatch = false;

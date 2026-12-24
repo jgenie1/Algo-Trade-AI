@@ -6,6 +6,7 @@ import ActivePositionsTable from '@/components/trading/ActivePositionsTable';
 import ManualOrderForm from '@/components/trading/ManualOrderForm';
 import MarketRadarAndChart from '@/components/trading/MarketRadarAndChart';
 import PositionDetailsModal from '@/components/trading/PositionDetailsModal';
+import ServerAutopilotPanel from '@/components/trading/ServerAutopilotPanel';
 import TradingBotsManager from '@/components/trading/TradingBotsManager';
 import { Tabs,TabsContent,TabsList,TabsTrigger } from '@/components/ui/tabs';
 import DEXSwapModal from '@/components/wallet/DEXSwapModal';
@@ -149,6 +150,9 @@ export default function TradingTerminalPage() {
       {/* Closed-Loop AI Learning 24h Status */}
       <AILearningStatusBanner />
 
+      {/* 24/7 Server Autopilot + Live Sector Intelligence Compact Bar */}
+      <ServerAutopilotPanel compact />
+
       {/* Active Positions Table */}
       <ActivePositionsTable
         livePrices={livePrices}
@@ -231,6 +235,8 @@ export default function TradingTerminalPage() {
 
         {/* Tab 2: Automatic Bots & Intelligence */}
         <TabsContent value="bots" className="m-0 focus-visible:outline-none space-y-6">
+          <ServerAutopilotPanel />
+
           <MarketRadarAndChart
             selectedPair={selectedPair}
             setSelectedPair={setSelectedPair}

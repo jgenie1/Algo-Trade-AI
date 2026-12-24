@@ -19,7 +19,7 @@ async function runIntegrationSuite() {
       process.exit(1);
     }
 
-    console.log('\n▶ [4/4] Lancement de la suite E2E Opaque-Box On-Chain Execution (Tiers 1-4)...');
+    console.log('\n▶ [4/5] Lancement de la suite E2E Opaque-Box On-Chain Execution (Tiers 1-4)...');
     const e2ePassed = await executeE2ETests();
 
     if (!e2ePassed) {
@@ -27,6 +27,9 @@ async function runIntegrationSuite() {
       console.error('Consultez le rapport ci-dessus et TEST_READY.md pour les défauts à escalader.');
       process.exit(1);
     }
+
+    console.log('\n▶ [5/5] Lancement des tests Intelligence Sectorielle & Autopilot 24/7...');
+    execSync('npx tsx src/services/__tests__/marketIntelligenceAndAutopilot.test.ts', { stdio: 'inherit' });
 
     console.log('\n==============================================================================');
     console.log('✅ SUITE DE VALIDATION INTEGRATION RÉUSSIE SANS ERREUR ! ALL SYSTEMS GO ! 🚀');

@@ -7,8 +7,15 @@
  * - Macro EMA 200 trend filter and ADX / Volume regime gates
  */
 
-import { Candle } from './yahooFinanceService';
+import type { StrategyLearningProfile } from './aiClosedLoopLearningService';
+import type { SymbolIntelligence } from './marketIntelligenceService';
 import { calculateIndicators } from './technicalAnalysisService';
+import { Candle } from './yahooFinanceService';
+
+export interface EvaluateStrategyOptions {
+  marketIntel?: SymbolIntelligence | null;
+  learningProfile?: StrategyLearningProfile | null;
+}
 
 export type SignalType = 'BUY' | 'SELL' | 'NEUTRAL';
 
@@ -107,7 +114,8 @@ export function calculateVolatilityPositionSize(params: VolatilityPositionSizePa
 export function evaluateStrategySignal(
   strategyName: string,
   candles: Candle[],
-  symbol: string = 'BTCUSDT'
+  symbol: string = 'BTCUSDT',
+  options?: EvaluateStrategyOptions
 ): StrategySignalResult {
   // Boundary check: empty or single candle
   if (!candles || !Array.isArray(candles) || candles.length < 2) {
@@ -138,6 +146,36 @@ export function evaluateStrategySignal(
       targetRiskReward: 2.25,
       conviction: 0.0,
       reason: `Unknown strategy: ${strategyName}`,
+      strategy: strategyName,
+      symbol,
+    };
+  }
+
+  // --- ADAPTIVE COOLDOWN & ECONOMIC BLACKOUT PRE-GATES ---
+  if (options?.learningProfile?.isOnCooldown) {
+    return {
+      signal: 'NEUTRAL',
+      entryPrice: currentPrice,
+      stopLoss: Number((currentPrice * 0.98).toFixed(4)),
+      takeProfit: Number((currentPrice * 1.045).toFixed(4)),
+      targetRiskReward: 2.25,
+      conviction: 0.0,
+      reason: options.learningProfile.cooldownReason || `Pause adaptative active sur ${symbol}`,
+      strategy: strategyName,
+      symbol,
+    };
+  }
+
+  if (options?.marketIntel?.eventBlackout) {
+    const titles = options.marketIntel.blackoutEvents.map(e => `${e.country}: ${e.title}`).join(', ');
+    return {
+      signal: 'NEUTRAL',
+      entryPrice: currentPrice,
+      stopLoss: Number((currentPrice * 0.98).toFixed(4)),
+      takeProfit: Number((currentPrice * 1.045).toFixed(4)),
+      targetRiskReward: 2.25,
+      conviction: 0.0,
+      reason: `[News Blackout] Annonce macro High-Impact (${titles})`,
       strategy: strategyName,
       symbol,
     };
@@ -188,6 +226,8 @@ export function evaluateStrategySignal(
   const notOverextendedShort = stretchBelow < maxStretch;
   const notOverextendedLong = stretchAbove < maxStretch;
 
+  const rsiTight = options?.learningProfile?.rsiTightening ?? 0;
+
   // Base setup signal determination per strategy
   let rawSignal: SignalType = 'NEUTRAL';
   let conviction = 0.5;
@@ -218,11 +258,13 @@ export function evaluateStrategySignal(
 
     case 'RSI Pullback': {
       const prevPrice = candles.length > 1 ? candles[candles.length - 2].close : currentPrice;
-      if (currentRsi <= 35 && currentPrice >= ema50 && ema50 >= ema200 && currentPrice > prevPrice && notOverextendedLong) {
+      const oversoldThresh = Math.max(22, 35 - rsiTight);
+      const overboughtThresh = Math.min(78, 65 + rsiTight);
+      if (currentRsi <= oversoldThresh && currentPrice >= ema50 && ema50 >= ema200 && currentPrice > prevPrice && notOverextendedLong) {
         rawSignal = 'BUY';
         conviction = 0.82;
         reason = `Oversold RSI Pullback (${currentRsi.toFixed(1)}) bounce setup in confirmed uptrend`;
-      } else if (currentRsi >= 65 && currentPrice <= ema50 && ema50 <= ema200 && currentPrice < prevPrice && notOverextendedShort) {
+      } else if (currentRsi >= overboughtThresh && currentPrice <= ema50 && ema50 <= ema200 && currentPrice < prevPrice && notOverextendedShort) {
         rawSignal = 'SELL';
         conviction = 0.82;
         reason = `Overbought RSI Pullback (${currentRsi.toFixed(1)}) rejection setup in confirmed downtrend`;
@@ -298,11 +340,11 @@ export function evaluateStrategySignal(
       const isBullAlignment = currentPrice >= currentEma && currentEma >= ema50 && ema50 >= ema200 && currentPrice >= ema200 && notOverextendedLong;
       const isBearAlignment = currentPrice <= currentEma && currentEma <= ema50 && ema50 <= ema200 && currentPrice <= ema200 && notOverextendedShort;
 
-      if (isBullAlignment && currentRsi >= 46 && currentRsi <= 64 && macdHist >= -0.0001) {
+      if (isBullAlignment && currentRsi >= (46 + Math.min(4, rsiTight)) && currentRsi <= (64 - Math.min(4, rsiTight)) && macdHist >= -0.0001) {
         rawSignal = 'BUY';
         conviction = 0.88;
         reason = 'Institutional confluence: Price > EMA, RSI in sweet spot, positive MACD vector';
-      } else if (isBearAlignment && currentRsi <= 54 && currentRsi >= 36 && macdHist <= 0.0001) {
+      } else if (isBearAlignment && currentRsi <= (54 - Math.min(4, rsiTight)) && currentRsi >= (36 + Math.min(4, rsiTight)) && macdHist <= 0.0001) {
         rawSignal = 'SELL';
         conviction = 0.88;
         reason = 'Institutional confluence: Price < EMA, RSI breakdown, negative MACD vector';
@@ -337,7 +379,39 @@ export function evaluateStrategySignal(
     }
   }
 
-  // 3. Volume confirmation filter: Check volume against 20-period moving average
+  // 3. Sector Intelligence & Sentiment Alignment (when live snapshot is supplied)
+  const intel = options?.marketIntel;
+  if (intel && rawSignal !== 'NEUTRAL') {
+    if (rawSignal === 'BUY' && intel.hardBlockBuy) {
+      rawSignal = 'NEUTRAL';
+      conviction = 0.1;
+      reason = intel.hardBlockReason || 'BUY blocked by critical risk news';
+    } else if ((rawSignal === 'BUY' && intel.sentimentScore >= 20) || (rawSignal === 'SELL' && intel.sentimentScore <= -20)) {
+      conviction = Math.min(0.98, conviction + 0.08);
+      reason = `${reason} • News ${intel.bias} (${intel.sentimentScore >= 0 ? '+' : ''}${intel.sentimentScore})`;
+    } else if ((rawSignal === 'BUY' && intel.sentimentScore <= -35) || (rawSignal === 'SELL' && intel.sentimentScore >= 35)) {
+      if (conviction < 0.85) {
+        rawSignal = 'NEUTRAL';
+        conviction = 0.25;
+        reason = `Signal filtré par sentiment actualités opposé (${intel.bias}, score ${intel.sentimentScore})`;
+      } else {
+        conviction = Math.max(0.5, conviction - 0.12);
+        reason = `${reason} • Prudence: news opposées (${intel.sentimentScore})`;
+      }
+    }
+
+    if (isCrypto && intel.fearGreed && rawSignal !== 'NEUTRAL') {
+      if (rawSignal === 'SELL' && intel.fearGreed.value <= 18) {
+        conviction = Math.max(0.45, conviction - 0.1);
+        reason = `${reason} • Fear&Greed Extrême (${intel.fearGreed.value})`;
+      } else if (rawSignal === 'BUY' && intel.fearGreed.value >= 82) {
+        conviction = Math.max(0.45, conviction - 0.1);
+        reason = `${reason} • Greed Extrême (${intel.fearGreed.value})`;
+      }
+    }
+  }
+
+  // 4. Volume confirmation filter: Check volume against 20-period moving average
   let avgVolume = 0;
   for (let i = Math.max(0, candles.length - 20); i < candles.length; i++) {
     avgVolume += candles[i].volume;

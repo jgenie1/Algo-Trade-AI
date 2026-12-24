@@ -1,4 +1,5 @@
 import { getClientIp, rateLimiter } from '@/lib/rateLimiter';
+import { getAutopilotState } from '@/services/serverAutopilotEngine';
 import { NextRequest, NextResponse } from 'next/server';
 
 export const dynamic = 'force-dynamic';
@@ -15,12 +16,21 @@ export async function GET(req: NextRequest) {
   const startedAt = Date.now();
   const mt5Url = (process.env.MT5_BRIDGE_URL || '').trim().replace(/\/+$/, '');
   const mt5Key = (process.env.MT5_BRIDGE_API_KEY || process.env.MT5_API_KEY || '').trim();
+  const binanceServerConfigured = Boolean(
+    (process.env.BINANCE_API_KEY || '').trim().length >= 16 &&
+    (process.env.BINANCE_API_SECRET || '').trim().length >= 16
+  );
+  const apState = getAutopilotState();
   const checks = {
     binance: false,
     yahoo: false,
     coinmarketcapConfigured: Boolean(process.env.COINMARKETCAP_API_KEY),
     mt5Configured: Boolean(mt5Url),
     mt5Reachable: false,
+    binanceServerConfigured,
+    autopilotEnabled: apState.enabled,
+    autopilotMode: apState.mode,
+    autopilotCycles: apState.stats.cyclesCompleted,
   };
 
   await Promise.allSettled([

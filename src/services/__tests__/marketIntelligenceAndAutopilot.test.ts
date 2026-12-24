@@ -1,0 +1,188 @@
+import assert from 'node:assert/strict';
+import { getStrategyLearningProfile, type TradeTelemetryEvent } from '../aiClosedLoopLearningService';
+import {
+  evaluateSymbolIntelligence,
+  scoreHeadlineSentiment,
+  type MarketIntelligenceSnapshot,
+} from '../marketIntelligenceService';
+import {
+  configureAutopilot,
+  evaluatePositionStops,
+  type ServerPosition,
+} from '../serverAutopilotEngine';
+import { evaluateStrategySignal } from '../strategyEngine';
+
+function makeTrendingCandles(count = 60, start = 100, step = 0.4) {
+  const baseTs = Math.floor(Date.now() / 1000) - count * 900;
+  return Array.from({ length: count }, (_, i) => {
+    const close = Number((start + i * step).toFixed(4));
+    const open = Number((close - step * 0.6).toFixed(4));
+    return {
+      time: baseTs + i * 900,
+      open,
+      high: Number((close + Math.abs(step) * 0.8).toFixed(4)),
+      low: Number((open - Math.abs(step) * 0.5).toFixed(4)),
+      close,
+      volume: 1000 + i * 10,
+    };
+  });
+}
+
+async function runTests() {
+  console.log('--- TEST 1: AI Autopilot strategy name encoding (no mojibake) ---');
+  const candles = makeTrendingCandles(60, 100, 0.45);
+  const sig = evaluateStrategySignal('AI Autopilot (Machine à Cash)', candles, 'BTCUSDT');
+  assert.ok(!String(sig.reason || '').startsWith('Unknown strategy'), 'AI Autopilot strategy name must be recognized');
+  console.log(`✅ Stratégie reconnue: signal=${sig.signal} conv=${sig.conviction} R:R=${sig.targetRiskReward}`);
+
+  console.log('\n--- TEST 2: Sector headline sentiment & critical risk scoring ---');
+  const bull = scoreHeadlineSentiment('Bitcoin ETF inflows surge as institutional adoption hits record high');
+  assert.equal(bull.sentiment, 'BULLISH');
+  assert.ok(bull.score >= 25);
+  assert.ok(bull.tags.includes('BTC'));
+  assert.equal(bull.isCriticalRisk, false);
+
+  const bearCrit = scoreHeadlineSentiment('Major Solana DEX suffers $50M hack exploit, liquidity plunge');
+  assert.equal(bearCrit.sentiment, 'BEARISH');
+  assert.ok(bearCrit.score <= -50);
+  assert.ok(bearCrit.tags.includes('SOL'));
+  assert.equal(bearCrit.isCriticalRisk, true);
+  console.log('✅ Scoring sentiment & détection risque critique validés.');
+
+  console.log('\n--- TEST 3: Economic event blackout window & critical news hard block ---');
+  const now = Date.now();
+  const snap: MarketIntelligenceSnapshot = {
+    updatedAt: now,
+    fearGreed: { value: 48, classification: 'Neutral', updatedAt: now },
+    upcomingHighImpactEvents: [
+      {
+        title: 'US Non-Farm Payrolls',
+        country: 'USD',
+        date: new Date(now + 10 * 60 * 1000).toISOString(),
+        timestamp: now + 10 * 60 * 1000,
+        impact: 'High',
+      },
+      {
+        title: 'ECB Rate Decision',
+        country: 'EUR',
+        date: new Date(now + 90 * 60 * 1000).toISOString(),
+        timestamp: now + 90 * 60 * 1000,
+        impact: 'High',
+      },
+    ],
+    headlines: [
+      {
+        title: 'Solana bridge exploit hack drains funds',
+        link: 'https://example.com',
+        source: 'Cointelegraph',
+        publishedAt: now - 30 * 60 * 1000,
+        sentiment: 'BEARISH',
+        score: -80,
+        tags: ['SOL', 'CRYPTO'],
+        isCriticalRisk: true,
+      },
+    ],
+    sourcesStatus: { fearGreed: 'ok' },
+  };
+
+  const eurusdIntel = evaluateSymbolIntelligence('EURUSD', snap, now);
+  assert.equal(eurusdIntel.eventBlackout, true, 'USD NFP in +10m must blackout EURUSD');
+  const blockedSig = evaluateStrategySignal('AI Autopilot (Machine à Cash)', candles, 'EURUSD', { marketIntel: eurusdIntel });
+  assert.equal(blockedSig.signal, 'NEUTRAL', 'Event blackout must force NEUTRAL');
+
+  const gbpjpyIntel = evaluateSymbolIntelligence('GBPJPY', snap, now);
+  assert.equal(gbpjpyIntel.eventBlackout, false, 'USD/EUR events must not blackout GBPJPY');
+
+  const farSnap: MarketIntelligenceSnapshot = { ...snap, upcomingHighImpactEvents: [snap.upcomingHighImpactEvents[1]] };
+  const eurusdFarIntel = evaluateSymbolIntelligence('EURUSD', farSnap, now);
+  assert.equal(eurusdFarIntel.eventBlackout, false, 'EUR event in +90m must NOT trigger ±30m blackout');
+
+  const solIntel = evaluateSymbolIntelligence('SOL', snap, now);
+  assert.equal(solIntel.hardBlockBuy, true, 'Recent critical hack news directly mentioning SOL must block BUY');
+  console.log('✅ Blackout éco (±30m) & hard block news critique validés.');
+
+  console.log('\n--- TEST 4: Adaptive learning cooldown (3 losses => 90m pause) & winning boost ---');
+  const lossEvents: TradeTelemetryEvent[] = [
+    { id: '1', strategyName: 'EMA Cross', symbol: 'BTC', type: 'STOP_LOSS_HIT', pnlUsd: -20, pnlPercentage: -2, timestamp: now - 5 * 60 * 1000 },
+    { id: '2', strategyName: 'EMA Cross', symbol: 'BTC', type: 'STOP_LOSS_HIT', pnlUsd: -20, pnlPercentage: -2, timestamp: now - 15 * 60 * 1000 },
+    { id: '3', strategyName: 'EMA Cross', symbol: 'BTC', type: 'LOSS', pnlUsd: -15, pnlPercentage: -1.5, timestamp: now - 30 * 60 * 1000 },
+  ];
+  const lossProfile = getStrategyLearningProfile('EMA Cross', 'BTC', lossEvents, now);
+  assert.equal(lossProfile.isOnCooldown, true, '3 consecutive recent losses must trigger cooldown');
+  assert.equal(lossProfile.sizeMultiplier, 0.6, 'Low win rate must reduce position size to 0.6x');
+  assert.ok(lossProfile.rsiTightening >= 2, 'Multiple stop-loss hits must tighten RSI');
+
+  const winEvents: TradeTelemetryEvent[] = [
+    { id: 'w1', strategyName: 'EMA Cross', symbol: 'ETH', type: 'WIN', pnlUsd: 40, pnlPercentage: 4, timestamp: now - 10 * 60 * 1000 },
+    { id: 'w2', strategyName: 'EMA Cross', symbol: 'ETH', type: 'WIN', pnlUsd: 35, pnlPercentage: 3.5, timestamp: now - 25 * 60 * 1000 },
+    { id: 'w3', strategyName: 'EMA Cross', symbol: 'ETH', type: 'WIN', pnlUsd: 30, pnlPercentage: 3, timestamp: now - 40 * 60 * 1000 },
+  ];
+  const winProfile = getStrategyLearningProfile('EMA Cross', 'ETH', winEvents, now);
+  assert.equal(winProfile.isOnCooldown, false);
+  assert.equal(winProfile.sizeMultiplier, 1.2, 'Strong recent win streak must boost size to 1.2x');
+  console.log('✅ Cooldown adaptatif 90m, durcissement RSI & boost gagnant validés.');
+
+  console.log('\n--- TEST 5: Server Autopilot fail-closed REAL switch + Breakeven/Trailing/TP ---');
+  const prevMt5 = process.env.MT5_BRIDGE_URL;
+  const prevBinKey = process.env.BINANCE_API_KEY;
+  const prevBinSec = process.env.BINANCE_API_SECRET;
+  delete process.env.MT5_BRIDGE_URL;
+  delete process.env.BINANCE_API_KEY;
+  delete process.env.BINANCE_API_SECRET;
+  try {
+    const switchRes = await configureAutopilot({ mode: 'REAL' });
+    assert.equal(switchRes.success, false, 'REAL mode must fail-closed when no server venue is configured');
+  } finally {
+    if (prevMt5) process.env.MT5_BRIDGE_URL = prevMt5;
+    if (prevBinKey) process.env.BINANCE_API_KEY = prevBinKey;
+    if (prevBinSec) process.env.BINANCE_API_SECRET = prevBinSec;
+  }
+
+  const pos: ServerPosition = {
+    id: 'test_pos',
+    pair: 'BTC',
+    side: 'BUY',
+    entryPrice: 100,
+    currentPrice: 100,
+    initialStopLoss: 98,
+    stopLoss: 98,
+    takeProfit: 104.2,
+    atr: 1,
+    breakevenMoved: false,
+    trailingActive: false,
+    marginUsd: 100,
+    quantity: 3,
+    leverage: 3,
+    venue: 'DEMO',
+    strategy: 'AI Autopilot (Machine à Cash)',
+    reason: 'test',
+    intelBias: 'BULLISH',
+    openedAt: now,
+    unrealizedPnlUsd: 0,
+    unrealizedPnlPct: 0,
+  };
+
+  // +1.0R => Breakeven moved
+  const beCheck = evaluatePositionStops(pos, 102.1);
+  assert.equal(beCheck.breakevenMoved, true);
+  assert.ok(beCheck.updatedStopLoss >= 100.05);
+  assert.equal(beCheck.shouldClose, false);
+
+  // +1.8R => Trailing active
+  const trailCheck = evaluatePositionStops({ ...pos, stopLoss: beCheck.updatedStopLoss, breakevenMoved: true }, 103.6);
+  assert.equal(trailCheck.trailingActive, true);
+  assert.ok(trailCheck.updatedStopLoss > beCheck.updatedStopLoss);
+
+  // TP hit => close
+  const tpCheck = evaluatePositionStops(pos, 104.3);
+  assert.equal(tpCheck.shouldClose, true);
+  assert.equal(tpCheck.closeReason, 'Take Profit atteint');
+  console.log('✅ Autopilot fail-closed REAL, breakeven (+1R), trailing (+1.5R) et TP validés.');
+
+  console.log('\n🎉 TOUS LES TESTS D’INTELLIGENCE SECTORIELLE & AUTOPILOT 24/7 ONT RÉUSSI !');
+}
+
+runTests().catch((err) => {
+  console.error('❌ ÉCHEC DES TESTS INTELLIGENCE & AUTOPILOT:', err);
+  process.exit(1);
+});

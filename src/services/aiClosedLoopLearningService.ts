@@ -32,7 +32,19 @@ export interface LearningTelemetrySummary {
   weakestSymbols?: { symbol: string; winRatePct: number; averagePnlPct: number; trades: number }[];
 }
 
+export interface StrategyLearningProfile {
+  sizeMultiplier: number;
+  rsiTightening: number;
+  isOnCooldown: boolean;
+  cooldownReason?: string;
+  consecutiveLosses: number;
+  recentWinRatePct: number;
+  recentTrades: number;
+}
+
 const STORAGE_KEY = 'ai_closed_loop_telemetry_events';
+const DECAY_WINDOW_MS = 24 * 60 * 60 * 1000;
+const COOLDOWN_WINDOW_MS = 90 * 60 * 1000;
 let inMemoryTelemetry: TradeTelemetryEvent[] = [];
 
 export function getRecordedTelemetryEvents(): TradeTelemetryEvent[] {
@@ -77,8 +89,8 @@ export function clearTelemetryHistory(): void {
 /**
  * Analyse l'historique de télémétrie et calcule les ajustements auto-correcteurs.
  */
-export function getLearningTelemetrySummary(): LearningTelemetrySummary {
-  const events = getRecordedTelemetryEvents();
+export function getLearningTelemetrySummary(customEvents?: TradeTelemetryEvent[]): LearningTelemetrySummary {
+  const events = customEvents ?? getRecordedTelemetryEvents();
 
   if (events.length === 0) {
     return {
@@ -87,8 +99,8 @@ export function getLearningTelemetrySummary(): LearningTelemetrySummary {
       lossCount: 0,
       stopLossCount: 0,
       slippageErrorCount: 0,
-      winRatePct: 68.5, // default baseline
-      averagePnlPct: +3.2,
+      winRatePct: 0,
+      averagePnlPct: 0,
       suggestedRsiAdjustment: 0,
       suggestedStopLossAdjustment: 0,
       suggestedSlippageTolerance: 1.0,
@@ -100,7 +112,7 @@ export function getLearningTelemetrySummary(): LearningTelemetrySummary {
   const lossCount = events.filter(e => e.type === 'LOSS').length;
   const stopLossCount = events.filter(e => e.type === 'STOP_LOSS_HIT').length;
   const slippageErrorCount = events.filter(e => e.type === 'SLIPPAGE_ERROR').length;
-  
+
   const total = events.length;
   const winRatePct = (winCount / total) * 100;
   const totalPnlPct = events.reduce((acc, curr) => acc + curr.pnlPercentage, 0);
@@ -124,11 +136,10 @@ export function getLearningTelemetrySummary(): LearningTelemetrySummary {
   if (winRatePct < 50) {
     promptTuning = `Taux de réussite récent (${winRatePct.toFixed(1)}%). L'IA a resserré le filtrage RSI (+${rsiAdj} pts) et réduit le Stop Loss de ${Math.abs(stopLossAdj)}% pour maximiser le ratio Risk/Reward.`;
   } else {
-    promptTuning = `Performance solide (${winRatePct.toFixed(1)}% de victoires, PnL moyen +${averagePnlPct.toFixed(2)}%). Auto-calibration active.`;
+    promptTuning = `Performance solide (${winRatePct.toFixed(1)}% de victoires, PnL moyen ${averagePnlPct >= 0 ? '+' : ''}${averagePnlPct.toFixed(2)}%). Auto-calibration active.`;
   }
 
   // Per-symbol win/loss scoring over recent 24h window (prevents permanent lockouts from old losses)
-  const DECAY_WINDOW_MS = 24 * 60 * 60 * 1000;
   const now = Date.now();
   const recentEvents = events.filter(e => (now - e.timestamp) <= DECAY_WINDOW_MS);
   const bySymbol = new Map<string, { wins: number; total: number; pnlSum: number }>();
@@ -178,7 +189,7 @@ export function getLearningTelemetrySummary(): LearningTelemetrySummary {
  */
 export function getSymbolAdaptiveMultiplier(symbol: string): number {
   const key = symbol.toUpperCase();
-  const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+  const cutoff = Date.now() - DECAY_WINDOW_MS;
   const recent = getRecordedTelemetryEvents().filter(
     e => e.symbol.toUpperCase() === key && e.timestamp >= cutoff
   );
@@ -188,4 +199,70 @@ export function getSymbolAdaptiveMultiplier(symbol: string): number {
   if (winRate >= 0.65) return 1.15;
   if (winRate < 0.4) return 0.65;
   return 1.0;
+}
+
+/**
+ * Calcule le profil d'apprentissage adaptatif complet (taille, durcissement RSI et pause cooldown 90 min)
+ * pour un couple stratégie / symbole sur les dernières 24h.
+ */
+export function getStrategyLearningProfile(
+  strategyName: string,
+  symbol: string,
+  customEvents?: TradeTelemetryEvent[],
+  nowMs: number = Date.now()
+): StrategyLearningProfile {
+  const key = symbol.toUpperCase().replace(/^FX:/, '').replace(/^SOL:/, '').replace(/\//g, '');
+  const cutoff = nowMs - DECAY_WINDOW_MS;
+  const sourceEvents = customEvents ?? getRecordedTelemetryEvents();
+
+  const recentForSymbol = sourceEvents
+    .filter(e => {
+      const eSym = e.symbol.toUpperCase().replace(/^FX:/, '').replace(/^SOL:/, '').replace(/\//g, '');
+      const isTradeOutcome = e.type === 'WIN' || e.type === 'LOSS' || e.type === 'STOP_LOSS_HIT';
+      return isTradeOutcome && eSym === key && e.timestamp >= cutoff && e.timestamp <= nowMs + 60_000;
+    })
+    .sort((a, b) => b.timestamp - a.timestamp);
+
+  // Filter strategy-matched stop loss hits across recent 24h (or fallback to symbol-wide)
+  const stopLossHits = recentForSymbol.filter(
+    e => e.type === 'STOP_LOSS_HIT' && (!strategyName || !e.strategyName || e.strategyName === strategyName)
+  ).length;
+  const rsiTightening = stopLossHits >= 4 ? 4 : stopLossHits >= 2 ? 2 : 0;
+
+  // Count consecutive losses from most recent event backward
+  let consecutiveLosses = 0;
+  for (const ev of recentForSymbol) {
+    if (ev.type === 'LOSS' || ev.type === 'STOP_LOSS_HIT') {
+      consecutiveLosses += 1;
+    } else {
+      break;
+    }
+  }
+
+  const mostRecentLossTs = recentForSymbol[0]?.timestamp ?? 0;
+  const isOnCooldown = consecutiveLosses >= 3 && mostRecentLossTs > 0 && (nowMs - mostRecentLossTs) < COOLDOWN_WINDOW_MS;
+  const cooldownReason = isOnCooldown
+    ? `${consecutiveLosses} pertes consécutives récentes sur ${key} (pause adaptative 90 min)`
+    : undefined;
+
+  const recentTrades = recentForSymbol.length;
+  const wins = recentForSymbol.filter(e => e.type === 'WIN').length;
+  const recentWinRatePct = recentTrades > 0 ? Math.round((wins / recentTrades) * 1000) / 10 : 0;
+
+  let sizeMultiplier = 1.0;
+  if (recentTrades >= 3) {
+    const winRate = wins / recentTrades;
+    if (winRate >= 0.65) sizeMultiplier = 1.2;
+    else if (winRate < 0.4) sizeMultiplier = 0.6;
+  }
+
+  return {
+    sizeMultiplier,
+    rsiTightening: Math.min(6, rsiTightening),
+    isOnCooldown,
+    cooldownReason,
+    consecutiveLosses,
+    recentWinRatePct,
+    recentTrades,
+  };
 }
