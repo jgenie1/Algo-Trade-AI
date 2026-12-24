@@ -88,7 +88,6 @@ export interface BotInstance {
   pumpMode?: string;
   priorityFee?: number;
   maxDca?: number;
-  subWallet?: number;
   consecutiveLosses?: number;
   selectivityMultiplier?: number;
   autoVolume?: boolean;
@@ -137,12 +136,6 @@ export interface Transaction {
   fee?: number;
   notes?: string;
   description?: string;
-}
-
-export interface SubWallet {
-  publicKey: string;
-  privateKey: string;
-  balance: number | null;
 }
 
 export interface CexKeyEntry {

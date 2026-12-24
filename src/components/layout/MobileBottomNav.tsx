@@ -4,7 +4,7 @@ import { useAppState } from '@/context/AppContext';
 import { cn } from '@/lib/utils';
 import {
   Bot,
-  Home,
+  LineChart,
   Wallet,
   Zap
 } from 'lucide-react';
@@ -27,8 +27,8 @@ export default function MobileBottomNav() {
   const activeBotsCount = (Array.isArray(bots) ? bots : []).filter(b => b && b.status === 'RUNNING').length;
 
   const leftNavItems = [
-    { href: '/', label: 'Accueil', icon: Home },
     { href: '/terminal', label: 'Terminal', icon: Zap, badge: activePositionsCount > 0 ? activePositionsCount.toString() : undefined },
+    { href: '/analysis', label: 'Analyse IA', icon: LineChart },
   ];
 
   const rightNavItems = [

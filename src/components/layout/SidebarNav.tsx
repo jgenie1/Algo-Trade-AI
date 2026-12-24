@@ -5,7 +5,6 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   BarChart3,
-  Home,
   LineChart,
   Settings,
   Zap
@@ -17,7 +16,6 @@ export default function SidebarNav() {
   const pathname = usePathname();
 
   const mainNavItems = [
-    { href: '/', label: 'Accueil', icon: Home },
     { href: '/terminal', label: 'Terminal & Bots 24/7', icon: Zap },
     { href: '/analysis', label: 'Analyse IA', icon: LineChart },
     { href: '/analytics', label: 'Stats & PnL', icon: BarChart3 },

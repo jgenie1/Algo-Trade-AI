@@ -44,7 +44,7 @@ export default function GlobalError({
         reset();
       } catch (e) {}
 
-      window.location.href = '/';
+      window.location.href = '/terminal';
     }
   };
 
@@ -54,7 +54,7 @@ export default function GlobalError({
         try {
           ['trade_positions', 'trade_closed', 'trade_bots', 'trade_transactions', 'trade_logs'].forEach(k => localStorage.removeItem(k));
         } catch (e) {}
-        window.location.href = '/';
+        window.location.href = '/terminal';
       }
     }
   };

@@ -19,7 +19,7 @@ interface PortfolioStatsHeaderProps {
   walletChain: 'Solana' | 'BSC' | 'Ethereum' | null;
   rpcLatency: number | null;
   handleResetDemo: () => void;
-  onSelectTab: (tab: 'manual' | 'bots' | 'tokens' | 'wallets') => void;
+  onSelectTab: (tab: 'manual' | 'bots' | 'tokens') => void;
 }
 
 export default function PortfolioStatsHeader({

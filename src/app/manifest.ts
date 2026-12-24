@@ -5,7 +5,7 @@ export default function manifest(): MetadataRoute.Manifest {
     name: 'Algo-Trade-AI | Terminal Quant & Bots',
     short_name: 'AlgoTradeAI',
     description: 'Terminal de trading algorithmique IA, gestion de bots de trading et coffre-fort de réserve 10%.',
-    start_url: '/',
+    start_url: '/terminal',
     display: 'standalone',
     orientation: 'portrait',
     background_color: '#0c0d12',

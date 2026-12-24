@@ -55,13 +55,10 @@ export default function TradingTerminalPage() {
     setSelectedPosition,
     solanaPubKey,
     solanaBalance,
-    setSolanaBalance,
     evmBalance,
     walletChain,
     isSolanaWalletActive,
     rpcLatency,
-    isDispersing,
-    subWallets,
     bots,
     botLogs,
     selectedPair,
@@ -69,7 +66,6 @@ export default function TradingTerminalPage() {
     addBotLog,
     handleToggleBot,
     handleDeleteBot,
-    handleDisperseSOL,
     handleClosePosition,
     handleCloseAllPositions,
     resetDemoData
@@ -121,7 +117,7 @@ export default function TradingTerminalPage() {
             </span>
           </div>
           <p className="text-xs sm:text-sm text-slate-300 font-medium font-body">
-            Gérez vos ordres manuellement, supervisez votre flotte de robots IA ou convertissez vos tokens en USD en bloc.
+            Gérez vos ordres manuellement, supervisez vos robots IA 24/7 ou convertissez vos tokens en USD en bloc.
           </p>
         </div>
       </div>
@@ -139,9 +135,7 @@ export default function TradingTerminalPage() {
         walletChain={walletChain}
         rpcLatency={rpcLatency}
         handleResetDemo={handleResetDemo}
-        onSelectTab={(tab) => {
-          if (tab !== 'wallets') setActiveTab(tab);
-        }}
+        onSelectTab={(tab) => setActiveTab(tab)}
       />
 
       {/* Closed-Loop AI Learning 24h Status */}
@@ -235,15 +229,10 @@ export default function TradingTerminalPage() {
 
           <TradingBotsManager
             solanaBalance={solanaBalance}
-            setSolanaBalance={setSolanaBalance}
             isSolanaWalletActive={isSolanaWalletActive}
             addBotLog={addBotLog}
             handleToggleBot={handleToggleBot}
             handleDeleteBot={handleDeleteBot}
-            livePrices={livePrices}
-            subWallets={subWallets}
-            handleDisperseSOL={handleDisperseSOL}
-            isDispersing={isDispersing}
           />
         </TabsContent>
 

@@ -1,7 +1,6 @@
 "use client";
 
 import { useAppState } from '@/context/AppContext';
-import { decryptSensitiveData,encryptSensitiveData } from '@/lib/cryptoStorage';
 import { saveBotLearnings } from '@/lib/firebase';
 import { resolveLivePrice } from '@/lib/symbolUtils';
 import { formatSmartPnl,getRealMarketBasePrice,isRealOnChainPosition } from '@/lib/utils';
@@ -15,63 +14,21 @@ import {
   analyzePumpCoinWithSniperPrompt,
   calculatePumpCoinPriceInSol,
   checkSolanaNetworkHealth,
-  disperseSolToSubWallets,
   executeJupiterSwap,
   executeRealPumpTrade,
   fetchLatestPumpCoins,
   fetchLiveWalletBalance,
   fetchPumpCoin,
   fetchRealPumpCoins,
-  getMultipleSolanaBalances,
   getPumpFunWsUrl,
-  SOLANA_TOKEN_MINTS,
-  sweepSubWalletProfitToMaster
+  SOLANA_TOKEN_MINTS
 } from '@/services/pumpFunService';
 import { calculateIndicators } from '@/services/technicalAnalysisService';
 import { fetchLiveMarketData } from '@/services/yahooFinanceService';
 import { calculateVolatilityPositionSize, evaluateStrategySignal } from '@/services/strategyEngine';
 import { getMT5Bridge } from '@/services/mt5Service';
 import { getExplorerTxUrl } from '@/utils/explorerLinks';
-import { Keypair } from '@solana/web3.js';
-import bs58 from 'bs58';
 import { useEffect,useRef,useState } from 'react';
-
-function getDerivedMasterPublicKey(): string {
-  if (typeof window === 'undefined') return '';
-  try {
-    const stored = localStorage.getItem('connected_web3_wallet');
-    if (stored) {
-      const parsed = JSON.parse(stored);
-      const candidate = parsed?.address || parsed?.publicKey || '';
-      if (candidate && candidate.length >= 32 && candidate.length <= 44 && !candidate.startsWith('0x')) {
-        return candidate;
-      }
-    }
-  } catch (e) {}
-
-  try {
-    const manualAddr = localStorage.getItem('manual_solana_deposit_address');
-    if (manualAddr && manualAddr.length >= 32 && manualAddr.length <= 44 && !manualAddr.startsWith('0x')) {
-      return manualAddr;
-    }
-  } catch (e) {}
-
-  const privKey = getSessionSolanaPrivateKey();
-  if (privKey) {
-    try {
-      const trimmed = privKey.trim();
-      let keyBytes: Uint8Array;
-      if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
-        keyBytes = new Uint8Array(JSON.parse(trimmed));
-      } else {
-        keyBytes = bs58.decode(trimmed);
-      }
-      const kp = Keypair.fromSecretKey(keyBytes);
-      return kp.publicKey.toBase58();
-    } catch (e) {}
-  }
-  return '';
-}
 
 export const currencyPairs = [
   { value: 'ALL', label: '🌐 Toutes les Paires (Scan Multi-Actifs Continu)', ticker: 'ALL' },
@@ -111,11 +68,10 @@ import type {
   BotLearning,
   BotLog,
   ClosedPosition,
-  Position,
-  SubWallet
+  Position
 } from '@/types';
 
-export type { BotInstance,BotLearning,BotLog,ClosedPosition,Position,SubWallet };
+export type { BotInstance,BotLearning,BotLog,ClosedPosition,Position };
 
 
 /**
@@ -160,11 +116,6 @@ export function useTradingEngine() {
   const [isSolanaWalletActive, setIsSolanaWalletActive] = useState<boolean>(false);
   const [rpcLatency, setRpcLatency] = useState<number | null>(null);
   const [nodeBlockHeight, setNodeBlockHeight] = useState<number | null>(null);
-  const [disperseAmount, setDisperseAmount] = useState<number>(0.02);
-  const [isDispersing, setIsDispersing] = useState<boolean>(false);
-  const [disperseTxHash, setDisperseTxHash] = useState<string>('');
-  const [disperseError, setDisperseError] = useState<string>('');
-  const [subWallets, setSubWallets] = useState<SubWallet[]>([]);
   const [isMounted, setIsMounted] = useState(false);
   const mt5LiveReadyRef = useRef(false);
   const marketIntelSnapshotRef = useRef<MarketIntelligenceSnapshot | null>(null);
@@ -203,41 +154,6 @@ export function useTradingEngine() {
       clearInterval(mt5Interval);
       clearInterval(intelInterval);
     };
-  }, []);
-
-  // Load sub-wallets
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const loadSubWallets = async () => {
-        const storedSubs = localStorage.getItem('trade_sub_wallets');
-        if (storedSubs) {
-          try {
-            const decrypted = await decryptSensitiveData(storedSubs);
-            setSubWallets(JSON.parse(decrypted));
-          } catch (e) {}
-        } else {
-          import('@solana/web3.js').then(async ({ Keypair }) => {
-            const defaultSubs = Array.from({ length: 5 }).map(() => {
-              const kp = Keypair.generate();
-              // Store private key as Base58 (standard Solana format)
-              const secretKeyBase58 = bs58.encode(kp.secretKey);
-              return {
-                publicKey: kp.publicKey.toBase58(),
-                privateKey: secretKeyBase58,
-                balance: 0
-              };
-            });
-            const encrypted = await encryptSensitiveData(JSON.stringify(defaultSubs));
-            localStorage.setItem('trade_sub_wallets', encrypted);
-            setSubWallets(defaultSubs);
-          }).catch(err => {
-            console.warn("Could not load @solana/web3.js sub-wallets:", err);
-            setSubWallets([]);
-          });
-        }
-      };
-      loadSubWallets();
-    }
   }, []);
 
   // Wallet & Network Sync (Solana + EVM MetaMask)
@@ -356,72 +272,7 @@ export function useTradingEngine() {
           setNodeBlockHeight(null);
         }
       });
-
-      // 5. Sub-wallet balances (Solana) & Auto-Arming Fleet
-      const storedSubs = localStorage.getItem('trade_sub_wallets');
-      if (storedSubs) {
-        decryptSensitiveData(storedSubs).then(decrypted => {
-          try {
-            const subs = JSON.parse(decrypted) as SubWallet[];
-            const pubKeys = subs.map(s => s.publicKey);
-            getMultipleSolanaBalances(pubKeys).then(async balRes => {
-              if (balRes && balRes.success && balRes.balances) {
-                const updated = subs.map(s => ({
-                  ...s,
-                  balance: balRes.balances![s.publicKey] ?? 0
-                }));
-                const enc = await encryptSensitiveData(JSON.stringify(updated));
-                localStorage.setItem('trade_sub_wallets', enc);
-                setSubWallets(updated);
-
-              // ─── Auto-Armement Automatique Flotte Réelle pour Sous-Wallet #1 ───
-              const sub1 = updated[0];
-              const sub1Bal = sub1?.balance || 0;
-              const hasFundedSub = updated.some(s => (s.balance || 0) >= 0.002);
-
-              if (tradingModeRef.current === 'REAL' && (sub1Bal >= 0.002 || hasFundedSub)) {
-                setBots(prev => {
-                  const currentBots = Array.isArray(prev) ? prev : [];
-                  const realBots = currentBots.filter(b => b.mode === 'REAL');
-
-                  // Si aucun bot réel n'est assigné au sous-wallet #1, créer le Sniper Bot en RUNNING
-                  const sub1Bot = realBots.find(b => (b.subWallet || 1) === 1);
-                  if (!sub1Bot) {
-                    const capitalAlloc = Math.min(0.25, Math.max(0.005, (sub1Bal || 0.05) * 0.9));
-                    const autoSniper: BotInstance = {
-                      id: 'bot_sniper_real_1',
-                      pair: 'SOL:MEME',
-                      strategy: 'Pump.fun Sniper Bot',
-                      timeframe: '0',
-                      capital: parseFloat(capitalAlloc.toFixed(4)),
-                      status: 'RUNNING',
-                      createdAt: Date.now(),
-                      totalTrades: 0,
-                      winningTrades: 0,
-                      consecutiveLosses: 0,
-                      netProfit: 0,
-                      selectivityMultiplier: 1.0,
-                      pumpMode: 'PRECOCE',
-                      priorityFee: 0.001,
-                      subWallet: 1,
-                      mode: 'REAL'
-                    };
-                    addBotLogRef.current('bot_sniper_real_1', 'Pump.fun Sniper', `[⚡ FLOTTE RÉELLE ARMÉE] Sous-Wallet #1 alimenté avec ${sub1Bal.toFixed(4)} SOL. Bot 1 (Sniper Pump.fun) activé automatiquement en statut RUNNING !`, 'trade');
-                    return [autoSniper, ...currentBots];
-                  } else if (sub1Bot.status !== 'RUNNING') {
-                    // Si le bot existe déjà mais est arrêté, le passer en RUNNING
-                    addBotLogRef.current(sub1Bot.id, sub1Bot.strategy, `[⚡ RÉVEIL BOT #1] Sous-Wallet #1 alimenté (${sub1Bal.toFixed(4)} SOL). Statut basculé en RUNNING pour prise de positions immédiate !`, 'trade');
-                    return currentBots.map(b => b.id === sub1Bot.id ? { ...b, status: 'RUNNING' as const, mode: 'REAL' as const } : b);
-                  }
-                  return currentBots;
-                });
-              }
-            }
-          });
-        } catch (e) {}
-      });
-    }
-  };
+    };
 
     updateWalletAndStatus();
     refreshWalletRef.current = updateWalletAndStatus;
@@ -707,7 +558,6 @@ export function useTradingEngine() {
   const wsUpdatedAtRef = useRef<Record<string, number>>({});
   const liveWsCoinsRef = useRef<any[]>([]);
   const botLearningsRef = useRef(botLearnings);
-  const subWalletsRef = useRef(subWallets);
   const tradingModeRef = useRef(tradingMode);
   const balanceRef = useRef(balance);
   const reserveVaultRef = useRef(reserveVault);
@@ -726,13 +576,12 @@ export function useTradingEngine() {
     activePositionsRef.current = activePositions;
     livePricesRef.current = livePrices;
     botLearningsRef.current = botLearnings;
-    subWalletsRef.current = subWallets;
     tradingModeRef.current = tradingMode;
     balanceRef.current = balance;
     reserveVaultRef.current = reserveVault;
     reserveVaultSolRef.current = reserveVaultSol;
     solanaBalanceRef.current = solanaBalance;
-  }, [bots, activePositions, livePrices, botLearnings, subWallets, tradingMode, balance, reserveVault, reserveVaultSol, solanaBalance]);
+  }, [bots, activePositions, livePrices, botLearnings, tradingMode, balance, reserveVault, reserveVaultSol, solanaBalance]);
 
   // Client-side WS
   useEffect(() => {
@@ -1185,22 +1034,7 @@ export function useTradingEngine() {
                   continue;
                 }
               } else {
-                const botSubIndex = (bot.subWallet || 1) - 1;
-                let subWalletObj = subWalletsRef.current[botSubIndex];
-                let subWalletBal = subWalletObj?.balance || 0;
-                const masterBal = solanaBalanceRef.current ?? 0;
-
-                // Si le sous-wallet assigné n'a pas de fonds, router dynamiquement vers un sous-wallet alimenté (ex: Sous-Wallet #1)
-                if (subWalletBal < 0.001 && subWalletsRef.current.length > 0) {
-                  const fundedSub = subWalletsRef.current.find(s => (s.balance || 0) >= 0.002);
-                  if (fundedSub) {
-                    subWalletObj = fundedSub;
-                    subWalletBal = fundedSub.balance || 0;
-                  }
-                }
-
-                // Le capital disponible pour le bot est le solde de son sous-wallet (ou du wallet principal)
-                const availableTradeBal = subWalletBal > 0.001 ? subWalletBal : masterBal;
+                const availableTradeBal = Math.max(0, (solanaBalanceRef.current ?? 0) - (reserveVaultSolRef.current ?? 0));
 
                 const minMarginSetting = typeof window !== 'undefined'
                   ? parseFloat(localStorage.getItem('settings_min_margin_sol') || '0.001')
@@ -1217,7 +1051,7 @@ export function useTradingEngine() {
                 const targetCapital = bot.capital * (isWinningPatternMatch ? 1.20 : 1.0);
                 posTradeAmount = parseFloat(Math.min(targetCapital, maxAffordable).toFixed(4));
                 if (posTradeAmount > availableTradeBal) {
-                  addBotLogRef.current(bot.id, bot.strategy, `Signal ${signal} sur $${matchingCoin.symbol} REJETÉ : Marge requise (${posTradeAmount.toFixed(4)} SOL) supérieure au solde du sous-wallet (${availableTradeBal.toFixed(4)} SOL).`, 'error');
+                  addBotLogRef.current(bot.id, bot.strategy, `Signal ${signal} sur $${matchingCoin.symbol} REJETÉ : Marge requise (${posTradeAmount.toFixed(4)} SOL) supérieure au solde du portefeuille Solana (${availableTradeBal.toFixed(4)} SOL).`, 'error');
                   continue;
                 }
               }
@@ -1263,31 +1097,17 @@ export function useTradingEngine() {
               const isBotReal = tradingModeRef.current === 'REAL';
               if (isBotReal) {
                 const priority = bot.priorityFee || (typeof window !== 'undefined' ? parseFloat(localStorage.getItem('settings_priority_fee') || '0.001') : 0.001);
-                const botSubIndex = (bot.subWallet || 1) - 1;
-                let subWalletObj = subWalletsRef.current[botSubIndex];
-                let subWalletBal = subWalletObj?.balance || 0;
-                if (subWalletBal < 0.001 && subWalletsRef.current.length > 0) {
-                  const fundedSub = subWalletsRef.current.find(s => (s.balance || 0) >= 0.002);
-                  if (fundedSub) {
-                    subWalletObj = fundedSub;
-                    subWalletBal = fundedSub.balance || 0;
-                  }
-                }
                 const masterKey = getSessionSolanaPrivateKey();
 
-                if (subWalletBal < 0.001 && !masterKey) {
+                if (!masterKey) {
                   addBotLogRef.current(
                     bot.id,
                     bot.strategy,
-                    `[⚠️ SOUS-WALLET #${bot.subWallet || 1} NON RENFLOUÉ] Solde: ${subWalletBal.toFixed(4)} SOL. Le Bot est en attente d'approvisionnement.`,
+                    `[⚠️ CLÉ PRIVÉE SOLANA REQUISE] Configurez votre clé privée dans /settings pour l'exécution autonome Pump.fun.`,
                     'info'
                   );
                   continue;
                 }
-
-                const botSubWalletKey = (subWalletBal > 0.001)
-                  ? subWalletObj?.privateKey
-                  : (masterKey || subWalletObj?.privateKey);
 
                 addBotLogRef.current(bot.id, bot.strategy, `Envoi transaction d'achat réelle SOL pour $${matchingCoin.symbol} (${posTradeAmount.toFixed(4)} SOL)...`, 'info');
                 
@@ -1299,7 +1119,7 @@ export function useTradingEngine() {
                   denominatedInSol: true,
                   slippage: 15,
                   priorityFee: priority,
-                  customPrivateKey: botSubWalletKey
+                  customPrivateKey: masterKey
                 }).then((res) => {
                   if (res && res.success && res.txHash) {
                     addBotLogRef.current(bot.id, bot.strategy, `[ACHAT RÉEL ON-CHAIN CONFIRMÉ] Hash: ${res.txHash.slice(0, 16)}... Solscan: ${getExplorerTxUrl('SOL', res.txHash)}`, 'trade');
@@ -1308,12 +1128,6 @@ export function useTradingEngine() {
                       if (prev.some(x => x.id === posWithTx.id)) return prev;
                       return [...prev, posWithTx];
                     });
-
-                    // Synchronisation immédiate du solde sous-wallet
-                    if (subWalletsRef.current[botSubIndex]) {
-                      subWalletsRef.current[botSubIndex].balance = Math.max(0, (subWalletsRef.current[botSubIndex].balance || 0) - posTradeAmount);
-                      setSubWallets([...subWalletsRef.current]);
-                    }
 
                     // Déduction immédiate du solde SOL d'affichage
                     setSolanaBalance(prev => {
@@ -1934,22 +1748,7 @@ export function useTradingEngine() {
                     assetClass: 'CRYPTO'
                   }) || (bot.capital * 0.25);
                   calculatedTradeAmt = parseFloat((dynamicRealSize * convictionMult).toFixed(4));
-                  const botSubIdx = (bot.subWallet || 1) - 1;
-                  let subWalletObj = subWalletsRef.current[botSubIdx];
-                  let subWalletBal = subWalletObj?.balance || 0;
-                  const masterBal = solanaBalanceRef.current ?? 0;
-
-                  // Si le sous-wallet assigné est vide, router vers un sous-wallet alimenté (ex: Sous-Wallet #1)
-                  if (subWalletBal < 0.001 && subWalletsRef.current.length > 0) {
-                    const fundedSub = subWalletsRef.current.find(s => (s.balance || 0) >= 0.002);
-                    if (fundedSub) {
-                      subWalletObj = fundedSub;
-                      subWalletBal = fundedSub.balance || 0;
-                    }
-                  }
-
-                  // Le capital disponible pour le bot est le solde de son sous-wallet (ou du wallet principal)
-                  const availableTradeBal = subWalletBal > 0.001 ? subWalletBal : masterBal;
+                  const availableTradeBal = Math.max(0, (solanaBalanceRef.current ?? 0) - (reserveVaultSolRef.current ?? 0));
 
                   const minMarginSetting = typeof window !== 'undefined'
                     ? parseFloat(localStorage.getItem('settings_min_margin_sol') || '0.001')
@@ -1957,7 +1756,7 @@ export function useTradingEngine() {
                   const effectiveMinMargin = isNaN(minMarginSetting) || minMarginSetting <= 0 ? 0.001 : minMarginSetting;
 
                   if (availableTradeBal < effectiveMinMargin) {
-                    addBotLogRef.current(bot.id, bot.strategy, `Signal ${signal} sur ${cleanPair} REJETÉ : Solde du Sous-Wallet #${bot.subWallet || 1} insuffisant (${availableTradeBal.toFixed(4)} SOL disponible, minimum requis: ${effectiveMinMargin.toFixed(4)} SOL).`, 'error');
+                    addBotLogRef.current(bot.id, bot.strategy, `Signal ${signal} sur ${cleanPair} REJETÉ : Solde du portefeuille Solana insuffisant (${availableTradeBal.toFixed(4)} SOL disponible, minimum requis: ${effectiveMinMargin.toFixed(4)} SOL).`, 'error');
                     continue;
                   }
                   
@@ -2064,34 +1863,18 @@ export function useTradingEngine() {
                 const isCryptoPair = !!SOLANA_TOKEN_MINTS[pairSymbol];
 
                 if (isRealMode && isCryptoPair && signal === 'BUY') {
-                  // Execute real on-chain Jupiter swap for crypto pairs
-                  const botSubIdx = (bot.subWallet || 1) - 1;
-                  let subWalletObj = subWalletsRef.current[botSubIdx];
-                  let subWalletBal = subWalletObj?.balance || 0;
-
-                  if (subWalletBal < 0.001 && subWalletsRef.current.length > 0) {
-                    const fundedSub = subWalletsRef.current.find(s => (s.balance || 0) >= 0.002);
-                    if (fundedSub) {
-                      subWalletObj = fundedSub;
-                      subWalletBal = fundedSub.balance || 0;
-                    }
-                  }
-
+                  // Execute real on-chain Jupiter swap directly from the connected main wallet
                   const masterKey = getSessionSolanaPrivateKey();
 
-                  if (subWalletBal < 0.001 && !masterKey) {
+                  if (!masterKey) {
                     addBotLogRef.current(
                       bot.id,
                       bot.strategy,
-                      `[⚠️ SOUS-WALLET #${bot.subWallet || 1} NON RENFLOUÉ] Solde: ${subWalletBal.toFixed(4)} SOL. Ordre ${pairSymbol} mis en attente.`,
+                      `[⚠️ CLÉ PRIVÉE SOLANA REQUISE] Configurez votre clé privée dans /settings pour exécuter ${pairSymbol} automatiquement.`,
                       'info'
                     );
                     continue;
                   }
-
-                  const botSubKey = (subWalletBal > 0.001)
-                    ? subWalletObj?.privateKey
-                    : (masterKey || subWalletObj?.privateKey);
 
                   addBotLogRef.current(bot.id, bot.strategy, `[JUPITER SWAP RÉEL] Achat on-chain ${pairSymbol} via Jupiter (${calculatedTradeAmt.toFixed(4)} SOL)...`, 'info');
 
@@ -2100,7 +1883,7 @@ export function useTradingEngine() {
                     action: 'buy',
                     symbol: pairSymbol,
                     amountSol: calculatedTradeAmt,
-                    customPrivateKey: botSubKey,
+                    customPrivateKey: masterKey,
                     slippageBps: 150
                   }).then(res => {
                     if (res && res.success && res.txHash) {
@@ -2110,12 +1893,6 @@ export function useTradingEngine() {
                         return [...prev, { ...newPos, txHash: res.txHash, mode: 'REAL' as const }];
                       });
                       signalOpened = true;
-
-                      // Synchronisation immédiate du solde sous-wallet
-                      if (subWalletsRef.current[botSubIdx]) {
-                        subWalletsRef.current[botSubIdx].balance = Math.max(0, (subWalletsRef.current[botSubIdx].balance || 0) - calculatedTradeAmt);
-                        setSubWallets([...subWalletsRef.current]);
-                      }
 
                       // Déduction immédiate du solde SOL d'affichage
                       setSolanaBalance(prev => {
@@ -2720,32 +2497,6 @@ export function useTradingEngine() {
     });
   };
 
-  const handleDisperseSOL = async () => {
-    if (subWallets.length === 0) return;
-    setIsDispersing(true);
-    setDisperseTxHash('');
-    setDisperseError('');
-    
-    try {
-      const pubKeys = subWallets.map(w => w.publicKey);
-      const res = await disperseSolToSubWallets({
-        subWalletPubKeys: pubKeys,
-        amountPerWallet: disperseAmount
-      });
-      
-      if (res && res.success && res.txHash) {
-        setDisperseTxHash(res.txHash);
-        addBotLog("system", "System", `[DISPERSE RÉUSSI] SOL distribué vers les 5 sous-portefeuilles ! Tx: ${res.txHash.slice(0, 12)}...`, 'trade');
-      } else {
-        setDisperseError(res.error || "Une erreur est survenue lors de la distribution.");
-      }
-    } catch (e: any) {
-      setDisperseError(e.message || "Erreur de distribution");
-    } finally {
-      setIsDispersing(false);
-    }
-  };
-
   const closePositionById = async (posIdOrPos: string | Position, exitPrice: number, reason: string) => {
     const p = typeof posIdOrPos === 'object' ? posIdOrPos : activePositionsRef.current.find(x => x.id === posIdOrPos);
     if (!p) return;
@@ -2830,9 +2581,7 @@ export function useTradingEngine() {
       }
     } else if (isJupiterCryptoPos) {
       // Sell via Jupiter for crypto positions bought on-chain
-      const botSubIndex = (botConfig?.subWallet || 1) - 1;
-      const masterKey = getSessionSolanaPrivateKey();
-      const botSubWalletKey = subWalletsRef.current[botSubIndex]?.privateKey || masterKey || '';
+      const masterKey = getSessionSolanaPrivateKey() || '';
 
       addBotLog(sourceLabel, botOrManualName, `[JUPITER VENTE RÉELLE] Vente on-chain ${pairSymbolForSell} via Jupiter...`, 'info');
 
@@ -2841,7 +2590,7 @@ export function useTradingEngine() {
           action: 'sell',
           symbol: pairSymbolForSell,
           amountSol: p.amount,
-          customPrivateKey: botSubWalletKey,
+          customPrivateKey: masterKey,
           walletProvider: browserWalletProvider,
           slippageBps: 150
         });
@@ -2862,9 +2611,7 @@ export function useTradingEngine() {
       const priority = botConfig?.priorityFee || (typeof window !== 'undefined' ? parseFloat(localStorage.getItem('settings_priority_fee') || '0.001') : 0.001);
       const targetPool = 'auto'; 
 
-      const botSubIndex = (botConfig?.subWallet || 1) - 1;
-      const masterKey = getSessionSolanaPrivateKey();
-      const botSubWalletKey = subWalletsRef.current[botSubIndex]?.privateKey || masterKey || '';
+      const masterKey = getSessionSolanaPrivateKey() || '';
 
       addBotLog(sourceLabel, botOrManualName, `[VENTE RÉELLE SOL] Clôture de position pour $${cleanSymbol}...`, 'info');
 
@@ -2876,7 +2623,7 @@ export function useTradingEngine() {
           denominatedInSol: false,
           slippage: 15,
           priorityFee: priority,
-          customPrivateKey: botSubWalletKey,
+          customPrivateKey: masterKey,
           walletProvider: browserWalletProvider,
           pool: targetPool
         });
@@ -2976,35 +2723,6 @@ export function useTradingEngine() {
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new Event('web3_wallet_updated'));
           window.dispatchEvent(new Event('storage'));
-        }
-
-        // 3. Auto-sweep profit on-chain if sub-wallet is funded
-        const botObj = p.botId ? botsRef.current.find(b => b.id === p.botId) : null;
-        const subIndex = botObj ? (botObj.subWallet || 1) - 1 : 0;
-        const subWalletKey = subWalletsRef.current[subIndex]?.privateKey || getSessionSolanaPrivateKey();
-        const masterPubKey = getDerivedMasterPublicKey();
-
-        if (subWalletKey && masterPubKey && masterPubKey.length >= 32 && netProfitSol > 0.000001) {
-          sweepSubWalletProfitToMaster({
-            subWalletPrivateKey: subWalletKey,
-            masterPublicKey: masterPubKey,
-            netProfitSol
-          }).then(sweepRes => {
-            const txId = sweepRes?.txHash || sweepRes?.signature;
-            if (sweepRes && sweepRes.success && txId) {
-              const logMsg = `[✅ PROFIT ON-CHAIN CONFIRMÉ] ${netProfitSol.toFixed(6)} SOL transféré au wallet ${masterPubKey.slice(0, 8)}... Tx: ${txId.slice(0, 16)}... (Solscan: ${getExplorerTxUrl('SOL', txId)})`;
-              if (p.botId) {
-                addBotLog(p.botId, botObj?.strategy || 'Bot', logMsg, 'trade');
-              }
-            } else if (sweepRes && sweepRes.error) {
-              const errMsg = `[ℹ️ PROFIT CRÉDITÉ AU WALLET] +${netProfitSol < 0.001 ? netProfitSol.toFixed(6) : netProfitSol.toFixed(4)} SOL ajoutés au solde. Sweep on-chain: ${sweepRes.error}`;
-              if (p.botId) {
-                addBotLog(p.botId, botObj?.strategy || 'Bot', errMsg, 'info');
-              }
-            }
-          }).catch(err => {
-            console.warn("[SOLANA PROFIT SWEEP ERROR]", err);
-          });
         }
       } else {
         // En cas de perte ou clôture sans gain, recréditer le capital restant (amt + profit) au solde SOL
@@ -3259,11 +2977,7 @@ export function useTradingEngine() {
       
       let allocatable = 0;
       if (isRealBot) {
-        const botSubIndex = (bot.subWallet || 1) - 1;
-        const subWalletObj = subWalletsRef.current[botSubIndex];
-        const subWalletBal = subWalletObj?.balance || 0;
-        const masterBal = Math.max(0, (solanaBalanceRef.current ?? 0) - (reserveVaultSolRef.current ?? 0));
-        allocatable = subWalletBal > 0.001 ? subWalletBal : masterBal;
+        allocatable = Math.max(0, (solanaBalanceRef.current ?? 0) - (reserveVaultSolRef.current ?? 0));
       } else {
         allocatable = Math.max(0, balanceRef.current - (reserveVaultRef.current ?? 0));
       }
@@ -3466,19 +3180,11 @@ export function useTradingEngine() {
     isSolanaWalletActive,
     rpcLatency,
     nodeBlockHeight,
-    disperseAmount,
-    setDisperseAmount,
-    isDispersing,
-    disperseTxHash,
-    disperseError,
-    subWallets,
-    setSubWallets,
     selectedPair,
     setSelectedPair,
     addBotLog,
     handleToggleBot,
     handleDeleteBot,
-    handleDisperseSOL,
     handleClosePosition,
     handleCloseAllPositions,
     resetDemoData

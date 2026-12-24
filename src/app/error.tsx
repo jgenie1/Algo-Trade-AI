@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertTriangle,Home,RefreshCw,RotateCcw } from 'lucide-react';
+import { AlertTriangle,RefreshCw,RotateCcw,Zap } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect } from 'react';
 
@@ -34,7 +34,7 @@ export default function ErrorPage({
         reset();
       } catch (e) {}
 
-      window.location.href = '/';
+      window.location.href = '/terminal';
     }
   };
 
@@ -44,7 +44,7 @@ export default function ErrorPage({
         try {
           ['trade_positions', 'trade_closed', 'trade_bots', 'trade_transactions', 'trade_logs'].forEach(k => localStorage.removeItem(k));
         } catch (e) {}
-        window.location.href = '/';
+        window.location.href = '/terminal';
       }
     }
   };
@@ -89,18 +89,17 @@ export default function ErrorPage({
             Réinitialiser Données et Ouvrir
           </button>
           <Link
-            href="/"
+            href="/terminal"
             onClick={() => {
-              if (typeof window !== 'undefined') window.location.href = '/';
+              if (typeof window !== 'undefined') window.location.href = '/terminal';
             }}
             className="w-full h-10 bg-transparent hover:bg-white/5 text-white/40 font-bold text-[11px] uppercase rounded-xl font-headline flex items-center justify-center gap-2 cursor-pointer"
           >
-            <Home className="h-3.5 w-3.5" />
-            Retour à l&apos;Accueil
+            <Zap className="h-3.5 w-3.5" />
+            Retour au Terminal
           </Link>
         </div>
       </div>
     </div>
   );
 }
-
