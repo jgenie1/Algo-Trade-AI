@@ -16,7 +16,7 @@ import MobileQuickActionSheet from './MobileQuickActionSheet';
 export default function MobileBottomNav() {
   const pathname = usePathname();
   const [isMounted, setIsMounted] = React.useState(false);
-  const { reserveVault, reserveVaultSol, tradingMode, activePositions, bots } = useAppState();
+  const { reserveVault, reserveVaultSol, tradingMode, activePositions } = useAppState();
 
   React.useEffect(() => {
     setIsMounted(true);
@@ -24,7 +24,6 @@ export default function MobileBottomNav() {
 
   const vaultAmt = tradingMode === 'REAL' ? (Number(reserveVaultSol) || 0) : (Number(reserveVault) || 0);
   const activePositionsCount = (Array.isArray(activePositions) ? activePositions : []).filter(p => p && (p.mode || 'DEMO') === tradingMode).length;
-  const activeBotsCount = (Array.isArray(bots) ? bots : []).filter(b => b && b.status === 'RUNNING').length;
 
   const leftNavItems = [
     { href: '/terminal', label: 'Terminal', icon: Zap, badge: activePositionsCount > 0 ? activePositionsCount.toString() : undefined },
@@ -32,7 +31,7 @@ export default function MobileBottomNav() {
   ];
 
   const rightNavItems = [
-    { href: '/terminal?tab=bots', label: 'Bots 24/7', icon: Bot, badge: activeBotsCount > 0 ? activeBotsCount.toString() : undefined },
+    { href: '/terminal?tab=bots', label: 'IA 24/7', icon: Bot },
     { href: '/deposit', label: 'Dépôt', icon: Wallet, badge: vaultAmt > 0 ? (tradingMode === 'REAL' ? 'SOL' : '$') : undefined },
   ];
 

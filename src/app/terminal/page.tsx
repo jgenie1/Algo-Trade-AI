@@ -1,18 +1,17 @@
 "use client";
 
-import AILearningStatusBanner from '@/components/ai/AILearningStatusBanner';
 import PortfolioStatsHeader from '@/components/layout/PortfolioStatsHeader';
 import ActivePositionsTable from '@/components/trading/ActivePositionsTable';
 import ManualOrderForm from '@/components/trading/ManualOrderForm';
 import MarketRadarAndChart from '@/components/trading/MarketRadarAndChart';
 import PositionDetailsModal from '@/components/trading/PositionDetailsModal';
 import ServerAutopilotPanel from '@/components/trading/ServerAutopilotPanel';
-import TradingBotsManager from '@/components/trading/TradingBotsManager';
 import { Tabs,TabsContent,TabsList,TabsTrigger } from '@/components/ui/tabs';
 import DEXSwapModal from '@/components/wallet/DEXSwapModal';
 import WalletTokenPortfolio from '@/components/wallet/WalletTokenPortfolio';
 import { useAppState } from '@/context/AppContext';
 import { useTradingEngine } from '@/hooks/useTradingEngine';
+import { isRealOnChainPosition } from '@/lib/utils';
 import type { SwapToken } from '@/services/dexSwapService';
 import { Bot,Coins,Zap } from 'lucide-react';
 import { useEffect,useState } from 'react';
@@ -59,13 +58,9 @@ export default function TradingTerminalPage() {
     walletChain,
     isSolanaWalletActive,
     rpcLatency,
-    bots,
-    botLogs,
     selectedPair,
     setSelectedPair,
     addBotLog,
-    handleToggleBot,
-    handleDeleteBot,
     handleClosePosition,
     handleCloseAllPositions,
     resetDemoData
@@ -73,10 +68,14 @@ export default function TradingTerminalPage() {
 
   const { setTradingMode, reserveVault } = useAppState();
 
+  const hasOpenManualPositions = (Array.isArray(activePositions) ? activePositions : []).some(
+    p => p && (isRealOnChainPosition(p) ? 'REAL' : 'DEMO') === tradingMode
+  );
+
   const handleResetDemo = () => {
     const confirmMsg =
       "Êtes-vous sûr de vouloir tout réinitialiser en Mode Démo " +
-      "(remise du solde à 10 000 $, suppression des bots et positions démo) ?\n\n" +
+      "(remise du solde à 10 000 $, suppression des positions démo) ?\n\n" +
       "- Remarque : Les apprentissages IA accumulés seront intégralement conservés.";
 
     if (window.confirm(confirmMsg)) {
@@ -94,7 +93,7 @@ export default function TradingTerminalPage() {
               Chargement du terminal...
             </span>
             <span className="text-xs text-white/50 font-body mt-1">
-              Initialisation des flux de marché & du moteur algorithmique...
+              Initialisation des flux de marché &amp; de l&apos;Autopilot IA 24/7...
             </span>
           </div>
         </div>
@@ -117,7 +116,7 @@ export default function TradingTerminalPage() {
             </span>
           </div>
           <p className="text-xs sm:text-sm text-slate-300 font-medium font-body">
-            Gérez vos ordres manuellement, supervisez vos robots IA 24/7 ou convertissez vos tokens en USD en bloc.
+            Pilotez votre Autopilot IA 24/7, passez vos ordres manuels ou gérez vos tokens Web3 depuis un terminal unifié.
           </p>
         </div>
       </div>
@@ -138,42 +137,33 @@ export default function TradingTerminalPage() {
         onSelectTab={(tab) => setActiveTab(tab)}
       />
 
-      {/* Closed-Loop AI Learning 24h Status */}
-      <AILearningStatusBanner />
-
-      {/* 24/7 Server Autopilot + Live Sector Intelligence Compact Bar */}
-      <ServerAutopilotPanel compact />
-
-      {/* Active Positions Table */}
-      <ActivePositionsTable
-        livePrices={livePrices}
-        setSelectedPosition={setSelectedPosition}
-        handleClosePosition={handleClosePosition}
-        handleCloseAllPositions={handleCloseAllPositions}
-      />
+      {/* Show Active Manual Positions above tabs only when not on Manual tab and at least one exists */}
+      {activeTab !== 'manual' && hasOpenManualPositions && (
+        <ActivePositionsTable
+          livePrices={livePrices}
+          setSelectedPosition={setSelectedPosition}
+          handleClosePosition={handleClosePosition}
+          handleCloseAllPositions={handleCloseAllPositions}
+        />
+      )}
 
       {/* Navigation Tabs */}
       <Tabs value={activeTab} onValueChange={(val) => setActiveTab(val as any)} className="w-full">
         <TabsList className="flex w-full bg-[#120a1c]/95 border border-white/15 p-2 rounded-2xl gap-2 h-auto mb-6 overflow-x-auto no-scrollbar scrollbar-none snap-x whitespace-nowrap backdrop-blur-2xl shadow-2xl">
           <TabsTrigger
-            value="manual"
-            className="flex-1 min-w-[170px] sm:min-w-0 py-3 px-4 text-xs font-black uppercase rounded-xl transition-all duration-300 font-headline data-[state=active]:bg-gradient-to-r data-[state=active]:from-amber-500/30 data-[state=active]:to-amber-600/20 data-[state=active]:text-amber-300 data-[state=active]:border data-[state=active]:border-amber-500/50 data-[state=active]:shadow-[0_0_20px_rgba(245,158,11,0.3)] text-slate-300 hover:text-white snap-start active:scale-95 cursor-pointer flex items-center justify-center gap-2"
-          >
-            <Zap className="h-4 w-4 text-amber-400" />
-            <span>Trading Manuel & Analyse</span>
-          </TabsTrigger>
-
-          <TabsTrigger
             value="bots"
             className="flex-1 min-w-[180px] sm:min-w-0 py-3 px-4 text-xs font-black uppercase rounded-xl transition-all duration-300 font-headline data-[state=active]:bg-gradient-to-r data-[state=active]:from-[#c2ff0c]/25 data-[state=active]:to-[#c2ff0c]/10 data-[state=active]:text-[#c2ff0c] data-[state=active]:border data-[state=active]:border-[#c2ff0c]/50 data-[state=active]:shadow-[0_0_20px_rgba(194,255,12,0.3)] text-slate-300 hover:text-white snap-start active:scale-95 cursor-pointer flex items-center justify-center gap-2"
           >
             <Bot className="h-4 w-4 text-[#c2ff0c]" />
-            <span>Bots 24/7 &amp; IA</span>
-            {(bots || []).filter(b => b.status === 'RUNNING' && (b.mode === 'REAL' ? 'REAL' : 'DEMO') === tradingMode).length > 0 && (
-              <span className="bg-[#c2ff0c] text-black font-black text-[10px] px-2 py-0.5 rounded-full shadow-[0_0_10px_rgba(194,255,12,0.8)] leading-none ml-1">
-                {(bots || []).filter(b => b.status === 'RUNNING' && (b.mode === 'REAL' ? 'REAL' : 'DEMO') === tradingMode).length} Actif{(bots || []).filter(b => b.status === 'RUNNING' && (b.mode === 'REAL' ? 'REAL' : 'DEMO') === tradingMode).length > 1 ? 's' : ''}
-              </span>
-            )}
+            <span>Autopilot IA 24/7</span>
+          </TabsTrigger>
+
+          <TabsTrigger
+            value="manual"
+            className="flex-1 min-w-[170px] sm:min-w-0 py-3 px-4 text-xs font-black uppercase rounded-xl transition-all duration-300 font-headline data-[state=active]:bg-gradient-to-r data-[state=active]:from-amber-500/30 data-[state=active]:to-amber-600/20 data-[state=active]:text-amber-300 data-[state=active]:border data-[state=active]:border-amber-500/50 data-[state=active]:shadow-[0_0_20px_rgba(245,158,11,0.3)] text-slate-300 hover:text-white snap-start active:scale-95 cursor-pointer flex items-center justify-center gap-2"
+          >
+            <Zap className="h-4 w-4 text-amber-400" />
+            <span>Trading Manuel &amp; Analyse</span>
           </TabsTrigger>
 
           <TabsTrigger
@@ -181,12 +171,31 @@ export default function TradingTerminalPage() {
             className="flex-1 min-w-[170px] sm:min-w-0 py-3 px-4 text-xs font-black uppercase rounded-xl transition-all duration-300 font-headline data-[state=active]:bg-gradient-to-r data-[state=active]:from-purple-600/35 data-[state=active]:to-purple-800/20 data-[state=active]:text-purple-200 data-[state=active]:border data-[state=active]:border-purple-400/50 data-[state=active]:shadow-[0_0_20px_rgba(168,85,247,0.35)] text-slate-300 hover:text-white flex items-center justify-center gap-2 snap-start active:scale-95 cursor-pointer"
           >
             <Coins className="h-4 w-4 text-purple-400" />
-            <span>Mes Tokens & Swap DEX</span>
+            <span>Mes Tokens &amp; Swap DEX</span>
           </TabsTrigger>
         </TabsList>
 
-        {/* Tab 1: Manual Trading & Analysis */}
-        <TabsContent value="manual" className="m-0 focus-visible:outline-none">
+        {/* Tab 1: Unified 24/7 Server AI Autopilot */}
+        <TabsContent value="bots" className="m-0 focus-visible:outline-none space-y-6">
+          <ServerAutopilotPanel />
+
+          <MarketRadarAndChart
+            selectedPair={selectedPair}
+            setSelectedPair={setSelectedPair}
+            livePrices={livePrices}
+            priceDirections={priceDirections}
+          />
+        </TabsContent>
+
+        {/* Tab 2: Manual Trading & Analysis */}
+        <TabsContent value="manual" className="m-0 focus-visible:outline-none space-y-6">
+          <ActivePositionsTable
+            livePrices={livePrices}
+            setSelectedPosition={setSelectedPosition}
+            handleClosePosition={handleClosePosition}
+            handleCloseAllPositions={handleCloseAllPositions}
+          />
+
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             <div className="lg:col-span-7">
               <MarketRadarAndChart
@@ -194,8 +203,6 @@ export default function TradingTerminalPage() {
                 setSelectedPair={setSelectedPair}
                 livePrices={livePrices}
                 priceDirections={priceDirections}
-                botLogs={botLogs}
-                bots={bots}
               />
             </div>
 
@@ -212,28 +219,6 @@ export default function TradingTerminalPage() {
               />
             </div>
           </div>
-        </TabsContent>
-
-        {/* Tab 2: Automatic Bots & Intelligence */}
-        <TabsContent value="bots" className="m-0 focus-visible:outline-none space-y-6">
-          <ServerAutopilotPanel />
-
-          <MarketRadarAndChart
-            selectedPair={selectedPair}
-            setSelectedPair={setSelectedPair}
-            livePrices={livePrices}
-            priceDirections={priceDirections}
-            botLogs={botLogs}
-            bots={bots}
-          />
-
-          <TradingBotsManager
-            solanaBalance={solanaBalance}
-            isSolanaWalletActive={isSolanaWalletActive}
-            addBotLog={addBotLog}
-            handleToggleBot={handleToggleBot}
-            handleDeleteBot={handleDeleteBot}
-          />
         </TabsContent>
 
         {/* Tab 3: Wallet Tokens & Bulk Sell */}
@@ -268,4 +253,3 @@ export default function TradingTerminalPage() {
     </div>
   );
 }
-

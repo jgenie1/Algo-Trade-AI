@@ -6,7 +6,6 @@ export * from './trading/MarketRadarAndChart';
 export * from './trading/PositionDetailsModal';
 export * from './trading/PositionRiskCalculator';
 export * from './trading/ServerAutopilotPanel';
-export * from './trading/TradingBotsManager';
 export * from './trading/TradingViewWidget';
 export * from './trading/TransactionHistoryTable';
 export * from './trading/TrendingTokensCard';

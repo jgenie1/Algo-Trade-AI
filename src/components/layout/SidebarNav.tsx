@@ -16,7 +16,7 @@ export default function SidebarNav() {
   const pathname = usePathname();
 
   const mainNavItems = [
-    { href: '/terminal', label: 'Terminal & Bots 24/7', icon: Zap },
+    { href: '/terminal', label: 'Terminal & IA 24/7', icon: Zap },
     { href: '/analysis', label: 'Analyse IA', icon: LineChart },
     { href: '/analytics', label: 'Stats & PnL', icon: BarChart3 },
   ];
