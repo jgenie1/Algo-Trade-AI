@@ -3,9 +3,12 @@ import {
   closeAutopilotPosition,
   configureAutopilot,
   ensureAutopilotSchedulerStarted,
+  exportAutopilotBackup,
   getAutopilotLearningSummary,
   getAutopilotState,
   getServerVenueReadiness,
+  importAutopilotBackup,
+  notifyServerAlert,
   resetAutopilotDemo,
   runAutopilotCycle,
   toggleAutopilot,
@@ -41,6 +44,7 @@ export async function GET(req: NextRequest) {
     state,
     venues,
     learningSummary: getAutopilotLearningSummary(),
+    authRequired: Boolean((process.env.AUTOPILOT_ADMIN_TOKEN || '').trim()),
   });
 }
 
@@ -130,6 +134,44 @@ export async function POST(req: NextRequest) {
         venues: await getServerVenueReadiness(),
         learningSummary: getAutopilotLearningSummary(),
       });
+    }
+
+    if (action === 'export_backup') {
+      return NextResponse.json({
+        success: true,
+        backup: exportAutopilotBackup(),
+      });
+    }
+
+    if (action === 'import_backup') {
+      const result = importAutopilotBackup(body?.backup);
+      return NextResponse.json(
+        {
+          success: result.success,
+          state: result.state,
+          error: result.error,
+          venues: await getServerVenueReadiness(),
+          learningSummary: getAutopilotLearningSummary(),
+        },
+        { status: result.success ? 200 : 400 }
+      );
+    }
+
+    if (action === 'test_notification') {
+      const channels = await notifyServerAlert(
+        '🔔 Test Alerte Serveur 24/7',
+        'Vos notifications serveur AlgoTrade AI fonctionnent correctement (Telegram / Discord).',
+        0x06b6d4
+      );
+      const ok = channels.telegram || channels.discord;
+      return NextResponse.json(
+        {
+          success: ok,
+          channels,
+          error: ok ? undefined : 'Aucun canal Telegram / Discord configuré ou envoi refusé.',
+        },
+        { status: ok ? 200 : 400 }
+      );
     }
 
     return NextResponse.json({ success: false, error: `Action Autopilot inconnue: ${action}` }, { status: 400 });

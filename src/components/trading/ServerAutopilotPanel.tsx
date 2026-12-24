@@ -3,33 +3,42 @@
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 import type { LearningTelemetrySummary } from '@/services/aiClosedLoopLearningService';
 import type { MarketIntelligenceSnapshot } from '@/services/marketIntelligenceService';
 import type { ServerAutopilotState, ServerVenueReadiness } from '@/services/serverAutopilotEngine';
+import { VALID_STRATEGIES } from '@/services/strategyEngine';
 import {
   Activity,
   AlertTriangle,
+  BellRing,
   BrainCircuit,
   CalendarClock,
+  Download,
   ExternalLink,
+  History,
+  KeyRound,
   Newspaper,
   Pause,
   Play,
   RefreshCw,
   RotateCcw,
+  Settings2,
   ShieldCheck,
   TrendingDown,
   TrendingUp,
+  Upload,
   X,
 } from 'lucide-react';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 
 interface AutopilotApiResponse {
   success: boolean;
   state: ServerAutopilotState;
   venues: ServerVenueReadiness;
   learningSummary: LearningTelemetrySummary;
+  authRequired?: boolean;
   error?: string;
 }
 
@@ -39,6 +48,17 @@ export default function ServerAutopilotPanel({ compact = false }: { compact?: bo
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
+  // Ephemeral in-memory admin token (NEVER persisted to localStorage)
+  const [adminToken, setAdminToken] = useState<string>('');
+  const [showSettings, setShowSettings] = useState<boolean>(false);
+  const [cfgStrategy, setCfgStrategy] = useState<string>(VALID_STRATEGIES[0]);
+  const [cfgWatchlist, setCfgWatchlist] = useState<string>('BTC, ETH, SOL, EURUSD, USDJPY, XAUUSD');
+  const [cfgRiskPct, setCfgRiskPct] = useState<string>('1');
+  const [cfgMaxPos, setCfgMaxPos] = useState<string>('3');
+  const [cfgDailyLossPct, setCfgDailyLossPct] = useState<string>('4');
+  const settingsSyncedRef = useRef(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
   const loadAll = useCallback(async () => {
     try {
       const [apRes, intelRes] = await Promise.all([
@@ -47,7 +67,17 @@ export default function ServerAutopilotPanel({ compact = false }: { compact?: bo
       ]);
       if (apRes.ok) {
         const apJson = (await apRes.json()) as AutopilotApiResponse;
-        if (apJson?.success) setData(apJson);
+        if (apJson?.success) {
+          setData(apJson);
+          if (!settingsSyncedRef.current && apJson.state) {
+            setCfgStrategy(apJson.state.strategy);
+            setCfgWatchlist((apJson.state.watchlist || []).join(', '));
+            setCfgRiskPct(String(apJson.state.riskPerTradePct ?? 1));
+            setCfgMaxPos(String(apJson.state.maxConcurrentPositions ?? 3));
+            setCfgDailyLossPct(String(apJson.state.dailyLossLimitPct ?? 4));
+            settingsSyncedRef.current = true;
+          }
+        }
       }
       if (intelRes.ok) {
         const intelJson = await intelRes.json();
@@ -64,33 +94,103 @@ export default function ServerAutopilotPanel({ compact = false }: { compact?: bo
     return () => clearInterval(id);
   }, [loadAll]);
 
-  const sendAction = async (payload: Record<string, unknown>, label: string) => {
+  const sendAction = async (payload: Record<string, unknown>, label: string): Promise<any | null> => {
     setBusyAction(label);
     setFeedback(null);
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (adminToken.trim()) {
+        headers['x-autopilot-token'] = adminToken.trim();
+      }
       const res = await fetch('/api/autopilot', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         cache: 'no-store',
         body: JSON.stringify(payload),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok || !json?.success) {
-        setFeedback({ type: 'err', text: json?.error || `Échec action (${label})` });
-      } else {
-        setData({
+        setFeedback({ type: 'err', text: json?.error || `Échec action (${label}) — HTTP ${res.status}` });
+        return null;
+      }
+      if (json.state) {
+        setData((prev) => ({
           success: true,
           state: json.state,
-          venues: json.venues,
-          learningSummary: json.learningSummary,
-        });
-        setFeedback({ type: 'ok', text: `Action « ${label} » effectuée.` });
+          venues: json.venues || prev?.venues!,
+          learningSummary: json.learningSummary || prev?.learningSummary!,
+          authRequired: prev?.authRequired,
+        }));
       }
+      setFeedback({ type: 'ok', text: `Action « ${label} » effectuée.` });
+      return json;
     } catch (err: any) {
       setFeedback({ type: 'err', text: err?.message || 'Erreur réseau vers /api/autopilot' });
+      return null;
     } finally {
       setBusyAction(null);
       setTimeout(() => setFeedback(null), 5000);
+    }
+  };
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const watchlist = cfgWatchlist
+      .split(',')
+      .map((s) => s.trim().toUpperCase())
+      .filter(Boolean);
+    const json = await sendAction(
+      {
+        action: 'configure',
+        strategy: cfgStrategy,
+        watchlist,
+        riskPerTradePct: parseFloat(cfgRiskPct),
+        maxConcurrentPositions: parseInt(cfgMaxPos, 10),
+        dailyLossLimitPct: parseFloat(cfgDailyLossPct),
+      },
+      'Configuration 24/7'
+    );
+    if (json?.state) {
+      setCfgWatchlist((json.state.watchlist || []).join(', '));
+      setCfgRiskPct(String(json.state.riskPerTradePct));
+      setCfgMaxPos(String(json.state.maxConcurrentPositions));
+      setCfgDailyLossPct(String(json.state.dailyLossLimitPct));
+    }
+  };
+
+  const handleExportBackup = async () => {
+    const json = await sendAction({ action: 'export_backup' }, 'Export sauvegarde');
+    if (!json?.backup) return;
+    const blob = new Blob([JSON.stringify(json.backup, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const dateStr = new Date().toISOString().slice(0, 10);
+    a.href = url;
+    a.download = `algotrade-autopilot-backup-${dateStr}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportBackup = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const json = await sendAction({ action: 'import_backup', backup: parsed }, 'Import sauvegarde');
+      if (json?.state) {
+        setCfgStrategy(json.state.strategy);
+        setCfgWatchlist((json.state.watchlist || []).join(', '));
+        setCfgRiskPct(String(json.state.riskPerTradePct));
+        setCfgMaxPos(String(json.state.maxConcurrentPositions));
+        setCfgDailyLossPct(String(json.state.dailyLossLimitPct));
+      }
+    } catch {
+      setFeedback({ type: 'err', text: 'Fichier JSON invalide ou illisible.' });
+    } finally {
+      if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
 
@@ -98,7 +198,7 @@ export default function ServerAutopilotPanel({ compact = false }: { compact?: bo
     return null;
   }
 
-  const { state, venues, learningSummary } = data;
+  const { state, venues, learningSummary, authRequired } = data;
   const fg = intel?.fearGreed;
   const now = Date.now();
   const hasActiveBlackout = (intel?.upcomingHighImpactEvents || []).some(
@@ -106,6 +206,8 @@ export default function ServerAutopilotPanel({ compact = false }: { compact?: bo
   );
   const nextEvents = (intel?.upcomingHighImpactEvents || []).slice(0, 3);
   const topHeadlines = (intel?.headlines || []).slice(0, 5);
+  const recentClosed = (state.closedTrades || []).slice(0, 15);
+  const anyAlertChannel = Boolean(venues.telegramConfigured || venues.discordConfigured);
 
   if (compact) {
     return (
@@ -185,8 +287,8 @@ export default function ServerAutopilotPanel({ compact = false }: { compact?: bo
     <Card className="bg-[#120a1c]/95 border border-white/15 rounded-2xl p-5 space-y-5 shadow-2xl">
       {/* Header & Controls */}
       <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 border-b border-white/10 pb-4">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2.5 flex-wrap">
+        <div className="space-y-1.5">
+          <div className="flex items-center gap-2 flex-wrap">
             <Activity className="h-5 w-5 text-[#c2ff0c]" />
             <h2 className="text-lg font-black uppercase tracking-wide text-white font-headline">
               Moteur Autonome 24/7 (Serveur)
@@ -217,15 +319,44 @@ export default function ServerAutopilotPanel({ compact = false }: { compact?: bo
                   : 'bg-white/5 text-slate-400 border-white/10'
               )}
             >
-              Binance Env: {venues.binanceServerConfigured ? venues.binanceRegion : 'OFF'}
+              Binance: {venues.binanceServerConfigured ? venues.binanceRegion : 'OFF'}
+            </Badge>
+            <Badge
+              className={cn(
+                'text-[10px] font-mono border',
+                venues.telegramConfigured ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30' : 'bg-white/5 text-slate-400 border-white/10'
+              )}
+            >
+              TG: {venues.telegramConfigured ? 'ON' : 'OFF'}
+            </Badge>
+            <Badge
+              className={cn(
+                'text-[10px] font-mono border',
+                venues.discordConfigured ? 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30' : 'bg-white/5 text-slate-400 border-white/10'
+              )}
+            >
+              Discord: {venues.discordConfigured ? 'ON' : 'OFF'}
             </Badge>
           </div>
           <p className="text-xs text-slate-400 font-body">
-            Scanne Binance/Yahoo en multi-timeframes (15m + H1), consulte ForexFactory, Fear &amp; Greed et les RSS sectoriels, puis applique breakeven (+1R), trailing ATR (+1.5R) et cooldown adaptatif (90m).
+            Scanne Binance/Yahoo en multi-timeframes (15m + H1), consulte ForexFactory, Fear &amp; Greed et les RSS sectoriels, puis applique breakeven (+1R), trailing ATR (+1.5R), circuit-breaker et cooldown adaptatif (90m).
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {authRequired && (
+            <div className="relative">
+              <KeyRound className="h-3.5 w-3.5 text-amber-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <Input
+                type="password"
+                value={adminToken}
+                onChange={(e) => setAdminToken(e.target.value)}
+                placeholder="Token Admin"
+                className="h-9 w-36 pl-8 bg-black/40 border-amber-500/30 text-xs font-mono text-white rounded-xl"
+              />
+            </div>
+          )}
+
           <Button
             size="sm"
             onClick={() => sendAction({ action: 'toggle', enabled: !state.enabled }, state.enabled ? 'Pause' : 'Démarrer')}
@@ -236,7 +367,7 @@ export default function ServerAutopilotPanel({ compact = false }: { compact?: bo
             )}
           >
             {state.enabled ? <Pause className="h-3.5 w-3.5 mr-1.5" /> : <Play className="h-3.5 w-3.5 mr-1.5" />}
-            {state.enabled ? 'Mettre en pause' : 'Activer 24/7'}
+            {state.enabled ? 'Pause' : 'Activer 24/7'}
           </Button>
 
           <Button
@@ -256,7 +387,7 @@ export default function ServerAutopilotPanel({ compact = false }: { compact?: bo
                 : 'bg-white/5 border-white/15 text-slate-200 hover:bg-white/10'
             )}
           >
-            {state.mode === 'DEMO' ? 'Passer en RÉEL' : 'Retour DÉMO'}
+            {state.mode === 'DEMO' ? 'Passer RÉEL' : 'Retour DÉMO'}
           </Button>
 
           <Button
@@ -267,8 +398,65 @@ export default function ServerAutopilotPanel({ compact = false }: { compact?: bo
             className="h-9 px-3 text-xs font-bold rounded-xl bg-white/5 border-white/15 text-[#c2ff0c] hover:bg-white/10"
           >
             <RefreshCw className={cn('h-3.5 w-3.5 mr-1.5', busyAction === 'Scan' && 'animate-spin')} />
-            Scanner maintenant
+            Scanner
           </Button>
+
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setShowSettings((v) => !v)}
+            className={cn(
+              'h-9 px-3 text-xs font-bold rounded-xl border',
+              showSettings
+                ? 'bg-cyan-500/20 border-cyan-400/40 text-cyan-200'
+                : 'bg-white/5 border-white/15 text-slate-200 hover:bg-white/10'
+            )}
+          >
+            <Settings2 className="h-3.5 w-3.5 mr-1.5" />
+            Réglages
+          </Button>
+
+          {anyAlertChannel && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => sendAction({ action: 'test_notification' }, 'Test alertes')}
+              disabled={busyAction !== null}
+              className="h-9 px-2.5 text-xs bg-white/5 border-white/15 text-cyan-300 hover:bg-white/10 rounded-xl"
+              title="Tester les alertes Telegram / Discord serveur"
+            >
+              <BellRing className="h-3.5 w-3.5" />
+            </Button>
+          )}
+
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={handleExportBackup}
+            disabled={busyAction !== null}
+            className="h-9 px-2.5 text-xs text-slate-300 hover:text-white rounded-xl"
+            title="Exporter la mémoire & l'historique 24/7 en JSON"
+          >
+            <Download className="h-3.5 w-3.5" />
+          </Button>
+
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={busyAction !== null}
+            className="h-9 px-2.5 text-xs text-slate-300 hover:text-white rounded-xl"
+            title="Importer une sauvegarde JSON Autopilot"
+          >
+            <Upload className="h-3.5 w-3.5" />
+          </Button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="application/json,.json"
+            onChange={handleImportBackup}
+            className="hidden"
+          />
 
           {state.mode === 'DEMO' && (
             <Button
@@ -284,6 +472,83 @@ export default function ServerAutopilotPanel({ compact = false }: { compact?: bo
           )}
         </div>
       </div>
+
+      {/* Collapsible 24/7 Settings Panel */}
+      {showSettings && (
+        <form
+          onSubmit={handleSaveSettings}
+          className="rounded-xl bg-black/40 border border-cyan-500/25 p-4 grid grid-cols-1 md:grid-cols-12 gap-3 items-end"
+        >
+          <div className="md:col-span-4 space-y-1">
+            <label className="text-[10px] font-bold uppercase text-cyan-300 font-headline">Stratégie 24/7</label>
+            <select
+              value={cfgStrategy}
+              onChange={(e) => setCfgStrategy(e.target.value)}
+              className="w-full h-9 px-2.5 rounded-lg bg-[#150f21] border border-white/15 text-xs text-white"
+            >
+              {VALID_STRATEGIES.map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="md:col-span-4 space-y-1">
+            <label className="text-[10px] font-bold uppercase text-cyan-300 font-headline">Watchlist (séparée par virgules)</label>
+            <Input
+              value={cfgWatchlist}
+              onChange={(e) => setCfgWatchlist(e.target.value)}
+              placeholder="BTC, ETH, SOL, EURUSD, USDJPY, XAUUSD"
+              className="h-9 bg-[#150f21] border-white/15 text-xs font-mono text-white"
+            />
+          </div>
+          <div className="md:col-span-1 space-y-1">
+            <label className="text-[10px] font-bold uppercase text-cyan-300 font-headline">Risque %</label>
+            <Input
+              type="number"
+              step="0.25"
+              min="0.25"
+              max="3"
+              value={cfgRiskPct}
+              onChange={(e) => setCfgRiskPct(e.target.value)}
+              className="h-9 bg-[#150f21] border-white/15 text-xs font-mono text-white"
+            />
+          </div>
+          <div className="md:col-span-1 space-y-1">
+            <label className="text-[10px] font-bold uppercase text-cyan-300 font-headline">Max Pos.</label>
+            <Input
+              type="number"
+              step="1"
+              min="1"
+              max="6"
+              value={cfgMaxPos}
+              onChange={(e) => setCfgMaxPos(e.target.value)}
+              className="h-9 bg-[#150f21] border-white/15 text-xs font-mono text-white"
+            />
+          </div>
+          <div className="md:col-span-1 space-y-1">
+            <label className="text-[10px] font-bold uppercase text-cyan-300 font-headline">Perte/j %</label>
+            <Input
+              type="number"
+              step="0.5"
+              min="1"
+              max="15"
+              value={cfgDailyLossPct}
+              onChange={(e) => setCfgDailyLossPct(e.target.value)}
+              className="h-9 bg-[#150f21] border-white/15 text-xs font-mono text-white"
+            />
+          </div>
+          <div className="md:col-span-1">
+            <Button
+              type="submit"
+              disabled={busyAction !== null}
+              className="w-full h-9 bg-cyan-400 hover:bg-cyan-300 text-black font-extrabold text-xs rounded-lg"
+            >
+              Sauver
+            </Button>
+          </div>
+        </form>
+      )}
 
       {feedback && (
         <div
@@ -462,7 +727,7 @@ export default function ServerAutopilotPanel({ compact = false }: { compact?: bo
             <span className="text-xs font-extrabold uppercase text-white font-headline">
               Positions 24/7 Ouvertes ({state.positions.length}/{state.maxConcurrentPositions})
             </span>
-            <span className="text-[10px] text-slate-400 font-mono">
+            <span className="text-[10px] text-slate-400 font-mono truncate max-w-[55%]">
               Watchlist: {state.watchlist.join(', ')}
             </span>
           </div>
@@ -555,6 +820,61 @@ export default function ServerAutopilotPanel({ compact = false }: { compact?: bo
             </div>
           )}
         </div>
+      </div>
+
+      {/* Closed Trades History Table */}
+      <div className="rounded-xl bg-black/30 border border-white/10 p-3.5 space-y-2.5">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-extrabold uppercase text-white font-headline flex items-center gap-1.5">
+            <History className="h-4 w-4 text-[#c2ff0c]" />
+            Historique Trades Clôturés 24/7 ({state.closedTrades.length})
+          </span>
+          <span className="text-[10px] text-slate-400 font-mono">15 derniers affichés</span>
+        </div>
+
+        {recentClosed.length === 0 ? (
+          <p className="text-xs text-slate-400 py-2">
+            Aucun trade clôturé pour le moment — chaque sortie (TP, SL, Trailing, Breakeven) alimentera ce tableau et l’apprentissage IA.
+          </p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-[11px] font-mono">
+              <thead>
+                <tr className="text-left text-[10px] text-slate-400 border-b border-white/10">
+                  <th className="py-1.5 pr-2">Date</th>
+                  <th className="py-1.5 pr-2">Paire</th>
+                  <th className="py-1.5 pr-2">Venue</th>
+                  <th className="py-1.5 pr-2">Entrée → Sortie</th>
+                  <th className="py-1.5 pr-2">Motif</th>
+                  <th className="py-1.5 text-right">PnL Net</th>
+                </tr>
+              </thead>
+              <tbody>
+                {recentClosed.map((t) => (
+                  <tr key={t.id} className="border-b border-white/5 hover:bg-white/[0.02]">
+                    <td className="py-1.5 pr-2 text-slate-400 whitespace-nowrap">
+                      {new Date(t.closedAt).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}
+                    </td>
+                    <td className="py-1.5 pr-2 whitespace-nowrap">
+                      <span className={cn('font-black mr-1', t.side === 'BUY' ? 'text-emerald-400' : 'text-rose-400')}>
+                        {t.side}
+                      </span>
+                      <span className="text-white font-bold">{t.pair}</span>
+                    </td>
+                    <td className="py-1.5 pr-2 text-slate-400">{t.venue}</td>
+                    <td className="py-1.5 pr-2 text-slate-300 whitespace-nowrap">
+                      {t.entryPrice.toFixed(t.entryPrice > 10 ? 2 : 5)} → {t.exitPrice.toFixed(t.entryPrice > 10 ? 2 : 5)}
+                    </td>
+                    <td className="py-1.5 pr-2 text-slate-300 truncate max-w-[160px]">{t.closeReason}</td>
+                    <td className={cn('py-1.5 text-right font-bold whitespace-nowrap', t.pnlUsd >= 0 ? 'text-emerald-400' : 'text-rose-400')}>
+                      {t.pnlUsd >= 0 ? '+' : ''}${t.pnlUsd.toFixed(2)} ({t.pnlPct >= 0 ? '+' : ''}{t.pnlPct.toFixed(2)}%)
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
     </Card>
   );

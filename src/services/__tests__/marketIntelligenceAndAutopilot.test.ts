@@ -8,6 +8,8 @@ import {
 import {
   configureAutopilot,
   evaluatePositionStops,
+  exportAutopilotBackup,
+  importAutopilotBackup,
   type ServerPosition,
 } from '../serverAutopilotEngine';
 import { evaluateStrategySignal } from '../strategyEngine';
@@ -178,6 +180,29 @@ async function runTests() {
   assert.equal(tpCheck.shouldClose, true);
   assert.equal(tpCheck.closeReason, 'Take Profit atteint');
   console.log('✅ Autopilot fail-closed REAL, breakeven (+1R), trailing (+1.5R) et TP validés.');
+
+  console.log('\n--- TEST 6: Autopilot backup export / import validation & REAL-mode downgrade ---');
+  const exported = exportAutopilotBackup();
+  assert.equal(exported.version, 1);
+  assert.ok(typeof exported.exportedAt === 'string');
+
+  const badImport = importAutopilotBackup({ invalid: true });
+  assert.equal(badImport.success, false, 'Malformed backup must be rejected');
+
+  const realAttemptImport = importAutopilotBackup({
+    version: 1,
+    state: {
+      ...exported.state,
+      mode: 'REAL',
+      demoBalance: 12345.67,
+      watchlist: ['btc', 'xauusd'],
+    },
+  });
+  assert.equal(realAttemptImport.success, true);
+  assert.equal(realAttemptImport.state.mode, 'DEMO', 'Imported backup must force DEMO mode for safety');
+  assert.equal(realAttemptImport.state.demoBalance, 12345.67);
+  assert.deepEqual(realAttemptImport.state.watchlist, ['BTC', 'XAUUSD']);
+  console.log('✅ Export / Import JSON validé (rejet malformé + forçage DEMO sécurisé).');
 
   console.log('\n🎉 TOUS LES TESTS D’INTELLIGENCE SECTORIELLE & AUTOPILOT 24/7 ONT RÉUSSI !');
 }

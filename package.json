@@ -13,7 +13,8 @@
     "typecheck": "tsc --noEmit",
     "test": "npm run test:integration",
     "test:integration": "npx tsx scripts/run-integration-tests.ts",
-    "test:e2e": "npx tsx scripts/run-e2e-tests.ts"
+    "test:e2e": "npx tsx scripts/run-e2e-tests.ts",
+    "backtest:60d": "npx tsx scripts/backtest-autopilot-60d.ts"
   },
   "dependencies": {
     "@genkit-ai/googleai": "^1.8.0",

@@ -101,6 +101,7 @@ export interface ServerAutopilotStats {
   cyclesCompleted: number;
   lastScanAt: number;
   nextScanAt: number;
+  lastCircuitAlertDate?: string;
 }
 
 export interface ServerAutopilotState {
@@ -125,6 +126,14 @@ export interface ServerVenueReadiness {
   mt5Balance: number;
   binanceServerConfigured: boolean;
   binanceRegion: 'GLOBAL' | 'US' | 'TESTNET';
+  telegramConfigured: boolean;
+  discordConfigured: boolean;
+}
+
+export interface ServerAutopilotBackup {
+  exportedAt: string;
+  version: 1;
+  state: ServerAutopilotState;
 }
 
 const SCAN_INTERVAL_MS = 60_000;
@@ -167,19 +176,121 @@ function createDefaultState(): ServerAutopilotState {
 }
 
 let resolvedStatePath: string | null = null;
-function getStateFilePath(): string {
-  if (resolvedStatePath) return resolvedStatePath;
-  const primaryDir = path.join(process.cwd(), 'data');
+function tryWritableStatePath(candidatePath: string): boolean {
   try {
-    fs.mkdirSync(primaryDir, { recursive: true });
-    const probe = path.join(primaryDir, '.write-probe');
+    const dir = path.dirname(candidatePath);
+    fs.mkdirSync(dir, { recursive: true });
+    const probe = path.join(dir, `.write-probe-${process.pid}`);
     fs.writeFileSync(probe, 'ok');
     fs.unlinkSync(probe);
-    resolvedStatePath = path.join(primaryDir, 'autopilot-state.json');
+    return true;
   } catch {
-    resolvedStatePath = path.join(os.tmpdir(), 'algotrade-autopilot-state.json');
+    return false;
   }
+}
+
+function getStateFilePath(): string {
+  if (resolvedStatePath) return resolvedStatePath;
+
+  const customPath = (process.env.AUTOPILOT_STATE_PATH || '').trim();
+  if (customPath && tryWritableStatePath(customPath)) {
+    resolvedStatePath = path.resolve(customPath);
+    return resolvedStatePath;
+  }
+
+  const primaryPath = path.join(process.cwd(), 'data', 'autopilot-state.json');
+  if (tryWritableStatePath(primaryPath)) {
+    resolvedStatePath = primaryPath;
+    return resolvedStatePath;
+  }
+
+  resolvedStatePath = path.join(os.tmpdir(), 'algotrade-autopilot-state.json');
   return resolvedStatePath;
+}
+
+function getServerNotificationConfig() {
+  const tgToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+  const tgChatId = (process.env.TELEGRAM_CHAT_ID || '').trim();
+  const discordWebhook = (process.env.DISCORD_WEBHOOK_URL || '').trim();
+  return {
+    tgToken,
+    tgChatId,
+    telegramConfigured: Boolean(tgToken && tgChatId),
+    discordWebhook,
+    discordConfigured: Boolean(discordWebhook),
+  };
+}
+
+/**
+ * Dispatches real-time server-side Telegram / Discord alerts (non-blocking, timeout 4s).
+ */
+export async function notifyServerAlert(
+  title: string,
+  details: string,
+  color: number = 0xc2ff0c
+): Promise<{ telegram: boolean; discord: boolean }> {
+  const cfg = getServerNotificationConfig();
+  let telegramOk = false;
+  let discordOk = false;
+
+  const tasks: Promise<void>[] = [];
+
+  if (cfg.telegramConfigured) {
+    tasks.push(
+      (async () => {
+        try {
+          const text = `<b>${title}</b>\n${details}`;
+          const res = await fetch(`https://api.telegram.org/bot${cfg.tgToken}/sendMessage`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              chat_id: cfg.tgChatId,
+              text,
+              parse_mode: 'HTML',
+              disable_web_page_preview: true,
+            }),
+            signal: AbortSignal.timeout(4000),
+          });
+          telegramOk = res.ok;
+        } catch {
+          telegramOk = false;
+        }
+      })()
+    );
+  }
+
+  if (cfg.discordConfigured) {
+    tasks.push(
+      (async () => {
+        try {
+          const res = await fetch(cfg.discordWebhook, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              embeds: [
+                {
+                  title,
+                  description: details,
+                  color,
+                  timestamp: new Date().toISOString(),
+                  footer: { text: 'AlgoTrade AI • Moteur Serveur 24/7' },
+                },
+              ],
+            }),
+            signal: AbortSignal.timeout(4000),
+          });
+          discordOk = res.ok;
+        } catch {
+          discordOk = false;
+        }
+      })()
+    );
+  }
+
+  if (tasks.length > 0) {
+    await Promise.allSettled(tasks);
+  }
+  return { telegram: telegramOk, discord: discordOk };
 }
 
 const g = globalThis as unknown as {
@@ -349,12 +460,15 @@ export async function getServerVenueReadiness(): Promise<ServerVenueReadiness> {
     }
   }
 
+  const notifCfg = getServerNotificationConfig();
   return {
     mt5Configured,
     mt5Live,
     mt5Balance,
     binanceServerConfigured: Boolean(binCfg),
     binanceRegion: binCfg?.region || ((process.env.BINANCE_REGION || 'GLOBAL').toUpperCase() === 'US' ? 'US' : (process.env.BINANCE_REGION || 'GLOBAL').toUpperCase() === 'TESTNET' ? 'TESTNET' : 'GLOBAL'),
+    telegramConfigured: notifCfg.telegramConfigured,
+    discordConfigured: notifCfg.discordConfigured,
   };
 }
 
@@ -471,9 +585,11 @@ export function evaluatePositionStops(
   let breakevenMoved = pos.breakevenMoved;
   let trailingActive = pos.trailingActive;
 
-  // 1. Auto-Breakeven at +1.0R (protects entry + small fee buffer)
+  // 1. Auto-Breakeven at +1.0R (asset-appropriate buffer covering realistic spread/fees)
+  const isForexBe = ['EUR', 'GBP', 'JPY', 'AUD', 'CAD', 'CHF', 'NZD'].some(c => pos.pair.toUpperCase().includes(c)) && !pos.pair.toUpperCase().includes('XAU') && !pos.pair.toUpperCase().includes('XAG');
+  const beBufferPct = isForexBe ? 0.00015 : (pos.pair.toUpperCase().includes('XAU') || pos.pair.toUpperCase().includes('GOLD') ? 0.0003 : 0.0006);
   if (!breakevenMoved && currentR >= 1.0) {
-    const bePrice = isBuy ? pos.entryPrice * 1.0005 : pos.entryPrice * 0.9995;
+    const bePrice = isBuy ? pos.entryPrice * (1 + beBufferPct) : pos.entryPrice * (1 - beBufferPct);
     if ((isBuy && bePrice > updatedStopLoss) || (!isBuy && bePrice < updatedStopLoss)) {
       updatedStopLoss = Number(bePrice.toFixed(6));
       breakevenMoved = true;
@@ -560,8 +676,11 @@ async function closePositionInternal(
   const pctMove = pos.entryPrice > 0 ? ((exitPrice - pos.entryPrice) * (isBuy ? 1 : -1)) / pos.entryPrice : 0;
 
   if (pos.venue === 'DEMO') {
+    const upperPair = pos.pair.toUpperCase();
+    const isFxFee = ['EUR', 'GBP', 'JPY', 'AUD', 'CAD', 'CHF', 'NZD'].some(c => upperPair.includes(c)) && !upperPair.includes('XAU') && !upperPair.includes('XAG');
+    const feePct = isFxFee ? 0.00008 : (upperPair.includes('XAU') || upperPair.includes('GOLD') ? 0.0002 : DEMO_ROUNDTRIP_FEE_PCT);
     const grossPnl = pos.marginUsd * pctMove * pos.leverage;
-    const feeUsd = pos.marginUsd * pos.leverage * DEMO_ROUNDTRIP_FEE_PCT;
+    const feeUsd = pos.marginUsd * pos.leverage * feePct;
     const netPnl = grossPnl - feeUsd;
     const netPnlPct = pos.marginUsd > 0 ? (netPnl / pos.marginUsd) * 100 : 0;
     state.demoBalance = Math.max(0, Number((state.demoBalance + pos.marginUsd + netPnl).toFixed(2)));
@@ -572,6 +691,11 @@ async function closePositionInternal(
       netPnl >= 0 ? 'trade' : 'warn',
       `[DEMO CLÔTURE] ${pos.side} ${pos.pair} @ ${exitPrice.toFixed(pos.entryPrice > 10 ? 2 : 5)} | ${reason} | PnL: ${netPnl >= 0 ? '+' : ''}$${netPnl.toFixed(2)} (${netPnlPct >= 0 ? '+' : ''}${netPnlPct.toFixed(2)}%)`
     );
+    notifyServerAlert(
+      `${netPnl >= 0 ? '✅' : '🛑'} Clôture DÉMO ${pos.side} ${pos.pair}`,
+      `Motif: ${reason}\nSortie: ${exitPrice.toFixed(pos.entryPrice > 10 ? 2 : 5)}\nPnL: ${netPnl >= 0 ? '+' : ''}$${netPnl.toFixed(2)} (${netPnlPct >= 0 ? '+' : ''}${netPnlPct.toFixed(2)}%)\nWin Rate global: ${state.stats.winRatePct.toFixed(1)}% (${state.stats.wins}W/${state.stats.losses}L)`,
+      netPnl >= 0 ? 0x10b981 : 0xf43f5e
+    ).catch(() => {});
     return { success: true };
   }
 
@@ -593,6 +717,11 @@ async function closePositionInternal(
       state.positions = state.positions.filter(p => p.id !== pos.id);
       recordClosedTradeAndTelemetry(state, pos, exitPrice, reason, netPnl, netPnlPct);
       pushLog(state, netPnl >= 0 ? 'trade' : 'warn', `[MT5 RÉEL CLÔTURE] Ticket #${pos.mt5Ticket} (${pos.pair}) | ${reason}`);
+      notifyServerAlert(
+        `${netPnl >= 0 ? '✅' : '🛑'} Clôture MT5 RÉEL #${pos.mt5Ticket} (${pos.pair})`,
+        `Motif: ${reason}\nSortie: ${exitPrice}\nPnL est.: ${netPnl >= 0 ? '+' : ''}$${netPnl.toFixed(2)}`,
+        netPnl >= 0 ? 0x10b981 : 0xf43f5e
+      ).catch(() => {});
       return { success: true };
     } catch (err: any) {
       return { success: false, error: err?.message || 'Erreur clôture MT5' };
@@ -619,6 +748,11 @@ async function closePositionInternal(
     state.positions = state.positions.filter(p => p.id !== pos.id);
     recordClosedTradeAndTelemetry(state, pos, filledExit, reason, netPnl, netPnlPct);
     pushLog(state, netPnl >= 0 ? 'trade' : 'warn', `[BINANCE RÉEL CLÔTURE] ${closeSide} ${binSym} (#${res.orderId}) | ${reason} | PnL: ${netPnl >= 0 ? '+' : ''}$${netPnl.toFixed(2)}`);
+    notifyServerAlert(
+      `${netPnl >= 0 ? '✅' : '🛑'} Clôture BINANCE RÉEL ${binSym}`,
+      `Ordre #${res.orderId} | Motif: ${reason}\nSortie: ${filledExit}\nPnL: ${netPnl >= 0 ? '+' : ''}$${netPnl.toFixed(2)} (${netPnlPct >= 0 ? '+' : ''}${netPnlPct.toFixed(2)}%)`,
+      netPnl >= 0 ? 0x10b981 : 0xf43f5e
+    ).catch(() => {});
     return { success: true };
   }
 
@@ -668,6 +802,11 @@ export async function runAutopilotCycle(opts?: { force?: boolean }): Promise<Ser
           'info',
           `[PROTECTION ${targetPos.trailingActive ? 'TRAILING' : 'BREAKEVEN'}] ${targetPos.pair} SL déplacé → ${targetPos.stopLoss.toFixed(targetPos.entryPrice > 10 ? 2 : 5)}`
         );
+        notifyServerAlert(
+          `🛡️ Protection ${targetPos.trailingActive ? 'Trailing ATR' : 'Breakeven'} • ${targetPos.pair}`,
+          `Stop Loss déplacé → ${targetPos.stopLoss.toFixed(targetPos.entryPrice > 10 ? 2 : 5)} (${targetPos.venue})`,
+          0x06b6d4
+        ).catch(() => {});
       }
 
       if (check.shouldClose && check.closeReason) {
@@ -681,6 +820,14 @@ export async function runAutopilotCycle(opts?: { force?: boolean }): Promise<Ser
     const circuitTripped = state.stats.dailyPnlUsd <= maxDailyLoss;
 
     if (circuitTripped) {
+      if (state.stats.lastCircuitAlertDate !== todayKey) {
+        state.stats.lastCircuitAlertDate = todayKey;
+        notifyServerAlert(
+          '🚨 Circuit-Breaker Journalier Déclenché',
+          `Perte journalière (${state.stats.dailyPnlUsd.toFixed(2)}$) ≤ limite (${maxDailyLoss.toFixed(2)}$). Nouvelles entrées suspendues jusqu’à demain UTC.`,
+          0xf43f5e
+        ).catch(() => {});
+      }
       pushLog(
         state,
         'warn',
@@ -743,20 +890,24 @@ export async function runAutopilotCycle(opts?: { force?: boolean }): Promise<Ser
         // Position sizing (ATR/volatility-based + adaptive learning multiplier)
         const baseCapital = state.mode === 'DEMO' ? state.demoBalance : (venues?.mt5Live ? venues.mt5Balance : 500);
         const leverage = isCryptoPair(pair) ? 3 : 10;
+        const assetClass: 'CRYPTO' | 'FOREX' | 'COMMODITY' =
+          pair.includes('XAU') || pair.includes('GOLD') || pair.includes('SILVER') || pair.includes('OIL')
+            ? 'COMMODITY'
+            : isCryptoPair(pair)
+              ? 'CRYPTO'
+              : 'FOREX';
         const unitSize = calculateVolatilityPositionSize({
           accountCapital: baseCapital,
           riskPercentage: state.riskPerTradePct / 100,
           entryPrice: sig.entryPrice,
           stopLossPrice: sig.stopLoss,
-          assetClass: pair.includes('XAU') || pair.includes('GOLD') || pair.includes('SILVER') || pair.includes('OIL')
-            ? 'COMMODITY'
-            : isCryptoPair(pair)
-              ? 'CRYPTO'
-              : 'FOREX',
+          assetClass,
           atr: sig.atr,
         });
         const maxMargin = baseCapital * 0.25;
-        const rawNotional = unitSize * sig.entryPrice * learningProfile.sizeMultiplier;
+        // FOREX calculateVolatilityPositionSize returns standard lots (1 lot = 100,000 units)
+        const baseNotional = assetClass === 'FOREX' ? unitSize * 100_000 : unitSize * sig.entryPrice;
+        const rawNotional = baseNotional * learningProfile.sizeMultiplier;
         const marginUsd = Math.max(25, Math.min(maxMargin, Number(((rawNotional > 0 ? rawNotional : baseCapital * 0.1) / leverage).toFixed(2))));
 
         if (state.mode === 'DEMO') {
@@ -791,6 +942,11 @@ export async function runAutopilotCycle(opts?: { force?: boolean }): Promise<Ser
             'trade',
             `[DEMO OUVERTURE] ${pos.side} ${pair} @ ${pos.entryPrice.toFixed(pos.entryPrice > 10 ? 2 : 5)} | Marge $${marginUsd.toFixed(2)} (x${leverage}) | Conv ${(sig.conviction * 100).toFixed(0)}% | News ${marketIntel.bias} (${marketIntel.sentimentScore >= 0 ? '+' : ''}${marketIntel.sentimentScore}) | Learn x${learningProfile.sizeMultiplier.toFixed(2)}`
           );
+          notifyServerAlert(
+            `🚀 Ouverture DÉMO ${pos.side} ${pair}`,
+            `Entrée: ${pos.entryPrice.toFixed(pos.entryPrice > 10 ? 2 : 5)}\nSL: ${pos.stopLoss.toFixed(pos.entryPrice > 10 ? 2 : 5)} | TP: ${pos.takeProfit.toFixed(pos.entryPrice > 10 ? 2 : 5)}\nMarge: $${marginUsd.toFixed(2)} (x${leverage})\nNews: ${marketIntel.bias} (${marketIntel.sentimentScore >= 0 ? '+' : ''}${marketIntel.sentimentScore})`,
+            0xc2ff0c
+          ).catch(() => {});
         } else if (venues) {
           // Strict REAL mode routing: Spot Binance (BUY only) or MT5 Live Bridge (BUY/SELL)
           if (isCryptoPair(pair) && venues.binanceServerConfigured) {
@@ -832,6 +988,11 @@ export async function runAutopilotCycle(opts?: { force?: boolean }): Promise<Ser
               unrealizedPnlPct: 0,
             });
             pushLog(state, 'trade', `[BINANCE RÉEL] BUY ${binSym} #$${res.orderId} @ ${fillPx.toFixed(2)} ($${quoteQty.toFixed(2)})`);
+            notifyServerAlert(
+              `🚀 Ouverture BINANCE RÉEL BUY ${binSym}`,
+              `Ordre #${res.orderId}\nEntrée: ${fillPx.toFixed(2)} | Montant: $${quoteQty.toFixed(2)}\nSL: ${sig.stopLoss.toFixed(2)} | TP: ${sig.takeProfit.toFixed(2)}`,
+              0x10b981
+            ).catch(() => {});
           } else if (venues.mt5Live) {
             const bridge = getMT5Bridge();
             const mt5Sym = normalizeMt5Symbol(pair);
@@ -875,6 +1036,11 @@ export async function runAutopilotCycle(opts?: { force?: boolean }): Promise<Ser
               unrealizedPnlPct: 0,
             });
             pushLog(state, 'trade', `[MT5 RÉEL] ${sig.signal} ${mt5Sym} #${res.ticket} (${lots} lots) @ ${fillPx}`);
+            notifyServerAlert(
+              `🚀 Ouverture MT5 RÉEL ${sig.signal} ${mt5Sym}`,
+              `Ticket #${res.ticket} (${lots} lots)\nEntrée: ${fillPx}\nSL: ${sig.stopLoss} | TP: ${sig.takeProfit}`,
+              0x10b981
+            ).catch(() => {});
           } else {
             pushLog(state, 'warn', `[MODE RÉEL] ${pair} ignoré : aucune passerelle serveur active (configurez BINANCE_API_KEY/SECRET ou MT5_BRIDGE_URL).`);
           }
@@ -982,6 +1148,75 @@ export function resetAutopilotDemo(): ServerAutopilotState {
   pushLog(state, 'info', '[SYSTÈME] Compte DÉMO 24/7 réinitialisé à $10,000 (apprentissage IA conservé).');
   saveState(state);
   return state;
+}
+
+export function exportAutopilotBackup(): ServerAutopilotBackup {
+  return {
+    exportedAt: new Date().toISOString(),
+    version: 1,
+    state: loadState(),
+  };
+}
+
+/**
+ * Safely validates and restores an exported Autopilot backup.
+ * Always forces mode='DEMO' on import to prevent silent switch to REAL mode from an external file.
+ */
+export function importAutopilotBackup(raw: unknown): { success: boolean; state: ServerAutopilotState; error?: string } {
+  const current = loadState();
+  if (!raw || typeof raw !== 'object') {
+    return { success: false, state: current, error: 'Fichier de sauvegarde JSON invalide.' };
+  }
+
+  const candidate = (raw as any).state && typeof (raw as any).state === 'object' ? (raw as any).state : (raw as any);
+  const demoBalance = Number(candidate.demoBalance);
+  if (!Number.isFinite(demoBalance) || demoBalance < 0) {
+    return { success: false, state: current, error: 'Champ demoBalance manquant ou invalide.' };
+  }
+  if (!Array.isArray(candidate.watchlist) || candidate.watchlist.length === 0) {
+    return { success: false, state: current, error: 'Champ watchlist manquant ou vide.' };
+  }
+  if (!Array.isArray(candidate.closedTrades) || !Array.isArray(candidate.telemetry)) {
+    return { success: false, state: current, error: 'Champs closedTrades / telemetry invalides.' };
+  }
+
+  const def = createDefaultState();
+  const safeStrategy: StrategyName = (VALID_STRATEGIES as readonly string[]).includes(candidate.strategy)
+    ? (candidate.strategy as StrategyName)
+    : def.strategy;
+  const safeWatchlist: string[] = Array.from(
+    new Set(
+      (candidate.watchlist as unknown[])
+        .map((p: unknown) => normalizeMarketPair(String(p || '')))
+        .filter((p): p is string => Boolean(p))
+    )
+  ).slice(0, 12);
+
+  const restored: ServerAutopilotState = {
+    ...def,
+    enabled: Boolean(candidate.enabled ?? def.enabled),
+    mode: 'DEMO', // Safety: never switch to REAL from imported file
+    strategy: safeStrategy,
+    watchlist: safeWatchlist.length > 0 ? safeWatchlist : def.watchlist,
+    demoBalance: Number(demoBalance.toFixed(2)),
+    riskPerTradePct: Math.max(0.25, Math.min(3.0, Number(candidate.riskPerTradePct ?? def.riskPerTradePct) || def.riskPerTradePct)),
+    maxConcurrentPositions: Math.max(1, Math.min(6, Math.round(Number(candidate.maxConcurrentPositions ?? def.maxConcurrentPositions) || def.maxConcurrentPositions))),
+    dailyLossLimitPct: Math.max(1.0, Math.min(15.0, Number(candidate.dailyLossLimitPct ?? def.dailyLossLimitPct) || def.dailyLossLimitPct)),
+    positions: Array.isArray(candidate.positions) ? candidate.positions.filter((p: any) => p && typeof p.id === 'string' && typeof p.pair === 'string') : [],
+    closedTrades: candidate.closedTrades.filter((t: any) => t && typeof t.id === 'string' && typeof t.pair === 'string').slice(0, 200),
+    telemetry: candidate.telemetry.filter((ev: any) => ev && typeof ev.symbol === 'string' && typeof ev.type === 'string').slice(0, 200),
+    logs: Array.isArray(candidate.logs) ? candidate.logs.filter((l: any) => l && typeof l.message === 'string').slice(0, 120) : [],
+    stats: { ...def.stats, ...(candidate.stats && typeof candidate.stats === 'object' ? candidate.stats : {}) },
+  };
+
+  recomputeStats(restored);
+  pushLog(
+    restored,
+    'info',
+    `[SYSTÈME] Sauvegarde importée (${restored.closedTrades.length} trades, ${restored.telemetry.length} événements IA, mode forcé DÉMO).`
+  );
+  saveState(restored);
+  return { success: true, state: restored };
 }
 
 export function ensureAutopilotSchedulerStarted(): void {
