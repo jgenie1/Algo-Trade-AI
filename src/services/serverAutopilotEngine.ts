@@ -140,7 +140,7 @@ const SCAN_INTERVAL_MS = 60_000;
 const INITIAL_BOOT_DELAY_MS = 8_000;
 const DEMO_ROUNDTRIP_FEE_PCT = 0.0005;
 const CRYPTO_SET = new Set(['BTC', 'ETH', 'SOL', 'BNB', 'XRP', 'ADA', 'DOGE', 'LINK', 'AVAX']);
-const DEFAULT_WATCHLIST = ['BTC', 'ETH', 'SOL', 'EURUSD', 'USDJPY', 'XAUUSD'];
+const DEFAULT_WATCHLIST = ['BTC', 'ETH', 'SOL', 'EURUSD'];
 
 function getUtcDateKey(ms: number = Date.now()): string {
   return new Date(ms).toISOString().slice(0, 10);
@@ -150,7 +150,7 @@ function createDefaultState(): ServerAutopilotState {
   return {
     enabled: true,
     mode: 'DEMO',
-    strategy: 'AI Autopilot (Machine à Cash)',
+    strategy: 'EMA Cross',
     watchlist: [...DEFAULT_WATCHLIST],
     demoBalance: 10000,
     riskPerTradePct: 1.0,

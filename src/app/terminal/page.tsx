@@ -10,7 +10,6 @@ import ServerAutopilotPanel from '@/components/trading/ServerAutopilotPanel';
 import TradingBotsManager from '@/components/trading/TradingBotsManager';
 import { Tabs,TabsContent,TabsList,TabsTrigger } from '@/components/ui/tabs';
 import DEXSwapModal from '@/components/wallet/DEXSwapModal';
-import MultiWalletsManager from '@/components/wallet/MultiWalletsManager';
 import WalletTokenPortfolio from '@/components/wallet/WalletTokenPortfolio';
 import { useAppState } from '@/context/AppContext';
 import { useTradingEngine } from '@/hooks/useTradingEngine';
@@ -19,7 +18,7 @@ import { Bot,Coins,Zap } from 'lucide-react';
 import { useEffect,useState } from 'react';
 
 export default function TradingTerminalPage() {
-  const [activeTab, setActiveTab] = useState<'manual' | 'bots' | 'tokens' | 'wallets'>('manual');
+  const [activeTab, setActiveTab] = useState<'manual' | 'bots' | 'tokens'>('bots');
   const [isClient, setIsClient] = useState(false);
 
   // Swap modal state
@@ -38,7 +37,7 @@ export default function TradingTerminalPage() {
     if (typeof window !== 'undefined') {
       const urlParams = new URLSearchParams(window.location.search);
       const tabParam = urlParams.get('tab');
-      if (tabParam === 'tokens' || tabParam === 'manual' || tabParam === 'bots' || tabParam === 'wallets') {
+      if (tabParam === 'tokens' || tabParam === 'manual' || tabParam === 'bots') {
         setActiveTab(tabParam as any);
       }
     }
@@ -61,11 +60,7 @@ export default function TradingTerminalPage() {
     walletChain,
     isSolanaWalletActive,
     rpcLatency,
-    disperseAmount,
-    setDisperseAmount,
     isDispersing,
-    disperseTxHash,
-    disperseError,
     subWallets,
     bots,
     botLogs,
@@ -144,7 +139,9 @@ export default function TradingTerminalPage() {
         walletChain={walletChain}
         rpcLatency={rpcLatency}
         handleResetDemo={handleResetDemo}
-        onSelectTab={(tab) => setActiveTab(tab)}
+        onSelectTab={(tab) => {
+          if (tab !== 'wallets') setActiveTab(tab);
+        }}
       />
 
       {/* Closed-Loop AI Learning 24h Status */}
@@ -177,7 +174,7 @@ export default function TradingTerminalPage() {
             className="flex-1 min-w-[180px] sm:min-w-0 py-3 px-4 text-xs font-black uppercase rounded-xl transition-all duration-300 font-headline data-[state=active]:bg-gradient-to-r data-[state=active]:from-[#c2ff0c]/25 data-[state=active]:to-[#c2ff0c]/10 data-[state=active]:text-[#c2ff0c] data-[state=active]:border data-[state=active]:border-[#c2ff0c]/50 data-[state=active]:shadow-[0_0_20px_rgba(194,255,12,0.3)] text-slate-300 hover:text-white snap-start active:scale-95 cursor-pointer flex items-center justify-center gap-2"
           >
             <Bot className="h-4 w-4 text-[#c2ff0c]" />
-            <span>Bots IA & Flotte Multi-Wallet</span>
+            <span>Bots 24/7 &amp; IA</span>
             {(bots || []).filter(b => b.status === 'RUNNING' && (b.mode === 'REAL' ? 'REAL' : 'DEMO') === tradingMode).length > 0 && (
               <span className="bg-[#c2ff0c] text-black font-black text-[10px] px-2 py-0.5 rounded-full shadow-[0_0_10px_rgba(194,255,12,0.8)] leading-none ml-1">
                 {(bots || []).filter(b => b.status === 'RUNNING' && (b.mode === 'REAL' ? 'REAL' : 'DEMO') === tradingMode).length} Actif{(bots || []).filter(b => b.status === 'RUNNING' && (b.mode === 'REAL' ? 'REAL' : 'DEMO') === tradingMode).length > 1 ? 's' : ''}
@@ -192,16 +189,6 @@ export default function TradingTerminalPage() {
             <Coins className="h-4 w-4 text-purple-400" />
             <span>Mes Tokens & Swap DEX</span>
           </TabsTrigger>
-
-          {tradingMode === 'REAL' && (
-            <TabsTrigger
-              value="wallets"
-              className="flex-1 min-w-[170px] sm:min-w-0 py-3 px-4 text-xs font-black uppercase rounded-xl transition-all duration-300 font-headline data-[state=active]:bg-gradient-to-r data-[state=active]:from-indigo-600/35 data-[state=active]:to-purple-600/20 data-[state=active]:text-indigo-200 data-[state=active]:border data-[state=active]:border-indigo-400/50 data-[state=active]:shadow-[0_0_20px_rgba(99,102,241,0.35)] text-slate-300 hover:text-white flex items-center justify-center gap-2 snap-start active:scale-95 cursor-pointer"
-            >
-              <span className="text-sm">💳</span>
-              <span>Flotte Multi-Wallets</span>
-            </TabsTrigger>
-          )}
         </TabsList>
 
         {/* Tab 1: Manual Trading & Analysis */}
@@ -270,22 +257,6 @@ export default function TradingTerminalPage() {
             onOpenSwap={handleOpenSwap}
           />
         </TabsContent>
-
-        {/* Tab 4: Solana Multi-Wallets */}
-        {tradingMode === 'REAL' && (
-          <TabsContent value="wallets" className="m-0 focus-visible:outline-none">
-            <MultiWalletsManager
-              subWallets={subWallets}
-              isSolanaWalletActive={isSolanaWalletActive}
-              disperseAmount={disperseAmount}
-              setDisperseAmount={setDisperseAmount}
-              isDispersing={isDispersing}
-              disperseTxHash={disperseTxHash}
-              disperseError={disperseError}
-              handleDisperseSOL={handleDisperseSOL}
-            />
-          </TabsContent>
-        )}
       </Tabs>
 
       {/* Position Details Modal */}

@@ -32,7 +32,7 @@ export default function MobileBottomNav() {
   ];
 
   const rightNavItems = [
-    { href: '/strategies', label: 'Bots', icon: Bot, badge: activeBotsCount > 0 ? activeBotsCount.toString() : undefined },
+    { href: '/terminal?tab=bots', label: 'Bots 24/7', icon: Bot, badge: activeBotsCount > 0 ? activeBotsCount.toString() : undefined },
     { href: '/deposit', label: 'Dépôt', icon: Wallet, badge: vaultAmt > 0 ? (tradingMode === 'REAL' ? 'SOL' : '$') : undefined },
   ];
 

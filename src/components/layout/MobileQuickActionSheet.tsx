@@ -119,7 +119,7 @@ export default function MobileQuickActionSheet() {
             </Link>
 
             <Link
-              href="/strategies/leaderboard"
+              href="/analytics"
               onClick={() => setIsOpen(false)}
               className="p-3 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 rounded-2xl flex flex-col items-start gap-1.5 active:scale-95 transition-all"
             >
@@ -127,13 +127,13 @@ export default function MobileQuickActionSheet() {
                 <Trophy className="h-4 w-4" />
               </div>
               <div className="min-w-0 w-full">
-                <span className="text-xs font-bold text-amber-300 font-headline block truncate">Classement & Copy</span>
-                <span className="text-[10px] text-white/60 block truncate">Top Traders & Bots</span>
+                <span className="text-xs font-bold text-amber-300 font-headline block truncate">Stats &amp; PnL</span>
+                <span className="text-[10px] text-white/60 block truncate">Performance Réelle</span>
               </div>
             </Link>
 
             <Link
-              href="/strategies"
+              href="/terminal?tab=bots"
               onClick={() => setIsOpen(false)}
               className="p-3 bg-white/5 hover:bg-white/10 border border-white/10 rounded-2xl flex flex-col items-start gap-1.5 active:scale-95 transition-all"
             >
@@ -141,8 +141,8 @@ export default function MobileQuickActionSheet() {
                 <Bot className="h-4 w-4" />
               </div>
               <div className="min-w-0 w-full">
-                <span className="text-xs font-bold text-purple-300 font-headline block truncate">Marketplace IA</span>
-                <span className="text-[10px] text-white/60 block truncate">Catalogue Bots</span>
+                <span className="text-xs font-bold text-purple-300 font-headline block truncate">Autopilot 24/7</span>
+                <span className="text-[10px] text-white/60 block truncate">Serveur &amp; News Live</span>
               </div>
             </Link>
 

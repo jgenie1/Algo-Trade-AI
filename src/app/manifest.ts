@@ -61,10 +61,10 @@ export default function manifest(): MetadataRoute.Manifest {
         icons: [{ src: '/icons/icon-192x192.png', sizes: '192x192' }]
       },
       {
-        name: 'Stratégies & Bots',
-        short_name: 'Stratégies',
-        description: 'Marketplace de bots et copy-trading',
-        url: '/strategies',
+        name: 'Autopilot 24/7',
+        short_name: 'Bots 24/7',
+        description: 'Moteur autonome serveur 24/7 et intelligence de marché',
+        url: '/terminal?tab=bots',
         icons: [{ src: '/icons/icon-192x192.png', sizes: '192x192' }]
       }
     ]

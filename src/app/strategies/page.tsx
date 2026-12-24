@@ -1,5 +1,5 @@
-import StrategyMarketplace from "@/components/trading/StrategyMarketplace";
+import { redirect } from 'next/navigation';
 
-export default function StrategiesPage() {
-  return <StrategyMarketplace />;
+export default function StrategiesRedirectPage() {
+  redirect('/terminal?tab=bots');
 }

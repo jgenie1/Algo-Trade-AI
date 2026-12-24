@@ -5,11 +5,11 @@ import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { useAppState } from '@/context/AppContext';
 import { cn,formatSmartCrypto,formatSolToUsdAndHtg,formatUsdToHtg } from '@/lib/utils';
-import { executeCrossChainTransfer,getCrossChainRoutes } from '@/services/crossChainRouterService';
+import { executeCrossChainTransfer } from '@/services/crossChainRouterService';
 import { BscProfitVaultStatus,depositProfitToBscVault,getBscProfitVaultStatus,withdrawProfitFromBscVault } from '@/services/pancakeSwapService';
 import { getRealSolanaBalance } from '@/services/pumpFunService';
 import { getExplorerTxUrl } from '@/utils/explorerLinks';
-import { AlertCircle,ArrowDownLeft,ArrowRightLeft,CheckCircle2,ExternalLink,Lock,RefreshCw,ShieldCheck,Unlock,Zap } from 'lucide-react';
+import { AlertCircle,ArrowDownLeft,CheckCircle2,ExternalLink,Lock,RefreshCw,ShieldCheck,Unlock,Zap } from 'lucide-react';
 import React,{ useEffect,useState } from 'react';
 
 interface ReserveVaultCardProps {
@@ -280,8 +280,6 @@ export default function ReserveVaultCard({ solanaBalance: propSolBalance }: Rese
     }, 400);
   };
 
-  const routesPreview = getCrossChainRoutes('SOLANA', 'BSC', 100, 'USDT');
-
   return (
     <Card className="bg-[#14101a] border border-white/10 rounded-2xl p-6 relative overflow-hidden shadow-2xl space-y-6">
       {/* Top Ambient Glow Line */}
@@ -503,20 +501,9 @@ export default function ReserveVaultCard({ solanaBalance: propSolBalance }: Rese
             </div>
           </div>
 
-          {/* Cross-Chain Router Indicator */}
-          <div className="p-3.5 bg-white/[0.02] border border-white/10 rounded-xl space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-white font-headline flex items-center gap-1.5">
-                <ArrowRightLeft className="h-3.5 w-3.5 text-yellow-400" />
-                Cross-Chain Transfer Router (Solana ➔ BSC)
-              </span>
-              <span className="text-[10px] text-emerald-400 font-mono font-bold bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded-full">
-                Frais: ~$0.15 | ~12s
-              </span>
-            </div>
-            <p className="text-[11px] text-white/40 font-body">
-              {routesPreview[0]?.bridgeName || 'Wormhole Liquidity Router'}
-            </p>
+          {/* Direct BSC deposit notice */}
+          <div className="p-3 bg-white/[0.02] border border-white/10 rounded-xl text-[11px] text-white/60 font-body">
+            Transfert direct sur le réseau <strong className="text-yellow-300">BSC (BEP-20)</strong> via MetaMask vers votre adresse personnelle configurée dans Paramètres → Coffre BSC.
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
