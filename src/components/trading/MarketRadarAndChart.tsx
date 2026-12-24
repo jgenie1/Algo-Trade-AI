@@ -18,26 +18,33 @@ import {
   Eye,
   Globe,
   TrendingDown,
-  TrendingUp
+  TrendingUp,
+  Zap
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { calculateIndicators } from '@/services/technicalAnalysisService';
 import { fetchLiveMarketData } from '@/services/yahooFinanceService';
+
+import type { BotInstance,BotLog } from '@/types';
 
 interface MarketRadarAndChartProps {
   selectedPair: string;
   setSelectedPair: (pair: string) => void;
   livePrices: { [key: string]: number };
   priceDirections: { [key: string]: 'up' | 'down' | 'flat' };
+  botLogs: BotLog[];
+  bots: BotInstance[];
 }
 
 export default function MarketRadarAndChart({
   selectedPair,
   setSelectedPair,
   livePrices,
-  priceDirections
+  priceDirections,
+  botLogs,
+  bots
 }: MarketRadarAndChartProps) {
-  const [activeTab, setActiveTab] = useState<'chart' | 'radar'>('chart');
+  const [activeTab, setActiveTab] = useState<'chart' | 'radar' | 'ai'>('chart');
   const [chartTimeframe, setChartTimeframe] = useState<string>('15');
   const [selectedIndicators, setSelectedIndicators] = useState<string[]>(['RSI', 'EMA', 'Bollinger Bands']);
 
@@ -149,13 +156,17 @@ export default function MarketRadarAndChart({
           ? 'SURACHETÉ (Vente)'
           : 'NEUTRE';
 
+    const safeBots = Array.isArray(bots) ? bots : [];
+    const botActiveOnPair = safeBots.some(b => b && b.status === 'RUNNING' && (b.pair === 'ALL' || b.pair === cp.value));
+
     return {
       ...cp,
       price,
       dir,
       change,
       rsi,
-      rsiStatus
+      rsiStatus,
+      botActive: botActiveOnPair
     };
   });
 
@@ -179,7 +190,7 @@ export default function MarketRadarAndChart({
                 </Badge>
               </div>
               <p className="text-xs text-slate-300 font-medium font-body mt-0.5">
-                Graphiques TradingView pro &amp; radar RSI multi-actifs en temps réel.
+                Scanneur de marché en temps réel & graphiques multi-indicateurs pour bots algorithmiques.
               </p>
             </div>
           </div>
@@ -211,6 +222,19 @@ export default function MarketRadarAndChart({
             >
               <Eye className="h-3.5 w-3.5 text-cyan-400" />
               Radar Actifs ({radarList.length})
+            </Button>
+            <Button
+              variant="ghost"
+              onClick={() => setActiveTab('ai')}
+              className={cn(
+                "px-3.5 py-2 h-auto text-xs font-extrabold uppercase rounded-lg transition-all font-headline flex items-center gap-1.5 border-none",
+                activeTab === 'ai' 
+                  ? "bg-white/20 text-white shadow-md font-black" 
+                  : "text-slate-300 hover:text-white hover:bg-white/10"
+              )}
+            >
+              <Zap className="h-3.5 w-3.5 text-amber-400" />
+              Signaux IA
             </Button>
           </div>
         </div>
@@ -338,6 +362,11 @@ export default function MarketRadarAndChart({
                     <div className="space-y-1">
                       <div className="flex items-center gap-2">
                         <span className="font-bold text-sm text-white font-headline">{item.label}</span>
+                        {item.botActive && (
+                          <Badge className="bg-[#c2ff0c]/20 text-[#c2ff0c] text-[8px] font-bold border-none uppercase px-1.5">
+                            Bot Actif
+                          </Badge>
+                        )}
                       </div>
                       <div className="text-[10px] text-white/40 font-body flex items-center gap-2">
                         <span>Ticker: {item.ticker}</span>
@@ -376,6 +405,46 @@ export default function MarketRadarAndChart({
                   </div>
                 ))}
               </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 3: REAL-TIME AI SIGNAL TERMINAL */}
+        {activeTab === 'ai' && (
+          <div className="flex flex-col h-full space-y-3 min-h-0">
+            <div className="flex justify-between items-center bg-white/5 border border-white/5 p-2.5 rounded-xl">
+              <span className="text-xs text-white/70 font-headline font-bold uppercase flex items-center gap-1.5">
+                <Zap className="h-3.5 w-3.5 text-amber-400 animate-pulse" />
+                Flux de Scan Continu Multi-Agents & Consensus IA
+              </span>
+              <Badge className="bg-amber-500/15 text-amber-300 text-[9px] font-bold border-none uppercase font-headline">
+                {botLogs.length} Événements
+              </Badge>
+            </div>
+
+            <div className="flex-1 overflow-y-auto bg-black/30 border border-white/5 rounded-xl p-3 space-y-2 font-mono text-[11px] max-h-[480px]">
+              {(!Array.isArray(botLogs) || botLogs.length === 0) ? (
+                <div className="text-center text-white/30 py-12 font-body text-xs">
+                  Aucun log de scan disponible pour l&apos;instant. Démarrez un bot en autogestion pour voir le flux en direct.
+                </div>
+              ) : (
+                botLogs.map(log => (
+                  <div key={log.id} className="bg-white/5 border border-white/5 p-2.5 rounded-lg space-y-1">
+                    <div className="flex justify-between items-center text-[10px]">
+                      <span className={cn(
+                        "font-bold uppercase font-headline",
+                        log.type === 'trade' ? "text-[#c2ff0c]" : log.type === 'error' ? "text-rose-400" : "text-cyan-400"
+                      )}>
+                        [{log.botName}]
+                      </span>
+                      <span className="text-white/30 font-body">
+                        {new Date(log.timestamp).toLocaleTimeString('fr-FR')}
+                      </span>
+                    </div>
+                    <p className="text-white/80 font-body leading-relaxed">{log.message}</p>
+                  </div>
+                ))
+              )}
             </div>
           </div>
         )}

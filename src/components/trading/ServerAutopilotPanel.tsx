@@ -25,7 +25,6 @@ import {
   RefreshCw,
   RotateCcw,
   Settings2,
-  ShieldAlert,
   ShieldCheck,
   TrendingDown,
   TrendingUp,
@@ -43,7 +42,7 @@ interface AutopilotApiResponse {
   error?: string;
 }
 
-export default function ServerAutopilotPanel() {
+export default function ServerAutopilotPanel({ compact = false }: { compact?: boolean }) {
   const [data, setData] = useState<AutopilotApiResponse | null>(null);
   const [intel, setIntel] = useState<MarketIntelligenceSnapshot | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -209,8 +208,80 @@ export default function ServerAutopilotPanel() {
   const topHeadlines = (intel?.headlines || []).slice(0, 5);
   const recentClosed = (state.closedTrades || []).slice(0, 15);
   const anyAlertChannel = Boolean(venues.telegramConfigured || venues.discordConfigured);
-  const bestSymbols = learningSummary.bestPerformingSymbols || [];
-  const weakSymbols = learningSummary.weakestSymbols || [];
+
+  if (compact) {
+    return (
+      <div className="rounded-2xl bg-[#120a1c]/95 border border-white/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-lg">
+        <div className="flex items-center gap-3 min-w-0 flex-wrap">
+          <div className="flex items-center gap-2">
+            <span
+              className={cn(
+                'h-2.5 w-2.5 rounded-full shrink-0',
+                state.enabled ? 'bg-[#c2ff0c] animate-pulse' : 'bg-amber-400'
+              )}
+            />
+            <span className="text-[11px] font-black uppercase tracking-wider text-white font-headline">
+              Moteur 24/7 Serveur
+            </span>
+            <Badge
+              className={cn(
+                'text-[10px] font-mono border',
+                state.mode === 'REAL'
+                  ? 'bg-purple-500/20 text-purple-200 border-purple-400/40'
+                  : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+              )}
+            >
+              {state.mode}
+            </Badge>
+            <span className="text-[10px] text-slate-400 font-mono">
+              {state.stats.cyclesCompleted} cycles • {state.positions.length}/{state.maxConcurrentPositions} pos. • PnL{' '}
+              <strong className={state.stats.totalPnlUsd >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                {state.stats.totalPnlUsd >= 0 ? '+' : ''}${state.stats.totalPnlUsd.toFixed(2)}
+              </strong>
+            </span>
+          </div>
+
+          {fg && (
+            <span
+              className={cn(
+                'text-[10px] font-bold px-2 py-0.5 rounded-full border font-mono',
+                fg.value <= 25
+                  ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                  : fg.value >= 75
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                    : 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'
+              )}
+            >
+              Fear &amp; Greed: {fg.value} ({fg.classification})
+            </span>
+          )}
+
+          {hasActiveBlackout && (
+            <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-rose-600/25 text-rose-300 border border-rose-500/40 flex items-center gap-1 animate-pulse">
+              <AlertTriangle className="h-3 w-3" />
+              BLACKOUT ÉCO ACTIF
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2 text-[10px] font-mono">
+          <span className="text-slate-400">
+            News live: <strong className="text-white">{intel?.headlines.length || 0}</strong>
+          </span>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => sendAction({ action: 'scan_now' }, 'Scan')}
+            disabled={busyAction !== null}
+            className="h-7 px-2.5 text-[10px] bg-white/5 hover:bg-white/10 text-[#c2ff0c] border border-[#c2ff0c]/30 rounded-lg"
+          >
+            <RefreshCw className={cn('h-3 w-3 mr-1', busyAction === 'Scan' && 'animate-spin')} />
+            Scanner
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <Card className="bg-[#120a1c]/95 border border-white/15 rounded-2xl p-5 space-y-5 shadow-2xl">
@@ -220,7 +291,7 @@ export default function ServerAutopilotPanel() {
           <div className="flex items-center gap-2 flex-wrap">
             <Activity className="h-5 w-5 text-[#c2ff0c]" />
             <h2 className="text-lg font-black uppercase tracking-wide text-white font-headline">
-              Autopilot IA 24/7
+              Moteur Autonome 24/7 (Serveur)
             </h2>
             <Badge
               className={cn(
@@ -529,45 +600,6 @@ export default function ServerAutopilotPanel() {
             <span className="text-[10px] text-slate-400">({learningSummary.totalTradesRecorded} év.)</span>
           </div>
         </div>
-      </div>
-
-      {/* Apprentissage IA (Boucle Fermée) */}
-      <div className="rounded-xl bg-purple-950/20 border border-purple-500/25 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex items-center gap-2.5 min-w-0 flex-1">
-          <BrainCircuit className="h-4 w-4 text-purple-300 shrink-0" />
-          <div className="min-w-0">
-            <span className="text-[10px] font-black uppercase tracking-wider text-purple-200 font-headline mr-2">
-              Apprentissage IA (Boucle Fermée)
-            </span>
-            <span className="text-[11px] text-slate-300">
-              {learningSummary.recommendedPromptTuning}
-            </span>
-          </div>
-        </div>
-        {(bestSymbols.length > 0 || weakSymbols.length > 0) && (
-          <div className="flex items-center gap-1.5 flex-wrap shrink-0">
-            {bestSymbols.slice(0, 3).map((item) => (
-              <span
-                key={`best-${item.symbol}`}
-                className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
-                title={`${item.winRatePct}% win rate (${item.trades} trades)`}
-              >
-                <TrendingUp className="h-3 w-3" />
-                {item.symbol} +15%
-              </span>
-            ))}
-            {weakSymbols.slice(0, 3).map((item) => (
-              <span
-                key={`weak-${item.symbol}`}
-                className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/30"
-                title={`${item.winRatePct}% win rate (${item.trades} trades)`}
-              >
-                <ShieldAlert className="h-3 w-3" />
-                {item.symbol} -35%
-              </span>
-            ))}
-          </div>
-        )}
       </div>
 
       {/* Sector Intelligence Ribbon */}
