@@ -337,6 +337,17 @@ export default function ServerAutopilotPanel({ compact = false }: { compact?: bo
             >
               Discord: {venues.discordConfigured ? 'ON' : 'OFF'}
             </Badge>
+            <Badge
+              className={cn(
+                'text-[10px] font-mono border',
+                venues.persistence?.cloudSyncConfigured || venues.persistence?.stateLocation === 'home' || venues.persistence?.stateLocation === 'custom'
+                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                  : 'bg-amber-500/10 text-amber-300 border-amber-500/25'
+              )}
+              title="Emplacement de persistance de l'historique & mémoire IA"
+            >
+              Persist: {venues.persistence?.cloudSyncConfigured ? 'CLOUD' : (venues.persistence?.stateLocation || 'local').toUpperCase()}
+            </Badge>
           </div>
           <p className="text-xs text-slate-400 font-body">
             Scanne Binance/Yahoo en multi-timeframes (15m + H1), consulte ForexFactory, Fear &amp; Greed et les RSS sectoriels, puis applique breakeven (+1R), trailing ATR (+1.5R), circuit-breaker et cooldown adaptatif (90m).

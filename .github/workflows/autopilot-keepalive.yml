@@ -1,0 +1,26 @@
+name: Autopilot 24/7 Keep-Alive
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+jobs:
+  ping-autopilot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Trigger /api/cron/autopilot
+        env:
+          APP_URL: ${{ vars.APP_URL || 'https://algotradeai.infusa.pro' }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          TARGET="${APP_URL%/}/api/cron/autopilot"
+          if [ -n "$CRON_SECRET" ]; then
+            HTTP_CODE=$(curl -sS -o /tmp/cron_resp.json -w "%{http_code}" -m 25 -H "Authorization: Bearer $CRON_SECRET" "$TARGET")
+          else
+            HTTP_CODE=$(curl -sS -o /tmp/cron_resp.json -w "%{http_code}" -m 25 "$TARGET")
+          fi
+          echo "HTTP $HTTP_CODE"
+          cat /tmp/cron_resp.json || true
+          test "$HTTP_CODE" -eq 200

@@ -23,16 +23,13 @@ export * from './wallet/WithdrawFormCard';
 // AI Components
 export * from './ai/AIAnalysisConsoleCard';
 export * from './ai/AIAnalysisHistoryTable';
-export * from './ai/AIStrategyGeneratorForm';
 
 // Layout & UI Shell Components
 export * from './layout/AppLayout';
 export * from './layout/Header';
 export * from './layout/MobileBottomNav';
 export * from './layout/MobileQuickActionSheet';
-export * from './layout/PageHeader';
 export * from './layout/PanicKillSwitch';
-export * from './layout/PerformanceStrategyCard';
 export * from './layout/PortfolioStatsHeader';
 export * from './layout/PWAInstallBanner';
 export * from './layout/SettingsNotificationsCard';

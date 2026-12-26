@@ -2,9 +2,14 @@
  * Empirical 60-day Walk-Forward Backtest for the 24/7 Server Autopilot Engine.
  * Fetches REAL historical candles from Binance (data-api.binance.vision) / Yahoo Finance.
  * Zero mock data. Strictly no look-ahead bias.
- * Conservative intra-bar rule: if BOTH Stop-Loss and Take-Profit are touched on the same candle, SL executes first.
+ * Aligned with the hardened serverAutopilotEngine rules:
+ * - Min conviction >= 0.76
+ * - Strict risk-budget cap (1% risk per trade, max 60% notional, max 20% margin)
+ * - Conservative intra-bar SL/TP check (SL first when both touched on same candle)
  *
- * Run via: npm run backtest:60d
+ * Run via:
+ *   npm run backtest:60d
+ *   npx tsx scripts/backtest-autopilot-60d.ts --all
  */
 
 import { getStrategyLearningProfile, type TradeTelemetryEvent } from '../src/services/aiClosedLoopLearningService';
@@ -14,9 +19,9 @@ import { calculateVolatilityPositionSize, evaluateStrategySignal } from '../src/
 
 const WATCHLIST = ['BTC', 'ETH', 'SOL', 'EURUSD', 'USDJPY', 'XAUUSD'];
 const CRYPTO_SET = new Set(['BTC', 'ETH', 'SOL', 'BNB', 'XRP', 'ADA', 'DOGE', 'LINK', 'AVAX']);
-const STRATEGY = 'AI Autopilot (Machine à Cash)';
 const STARTING_EQUITY = 10000;
 const RISK_PCT = 1.0;
+const MIN_CONVICTION = 0.76;
 const ROUNDTRIP_FEE_PCT = 0.0005;
 
 function computeEma(values: number[], period: number): number {
@@ -45,27 +50,23 @@ interface PairBacktestResult {
   verdict: 'RENTABLE' | 'NEUTRE' | 'À DÉSACTIVER';
 }
 
-async function backtestPair(pair: string): Promise<PairBacktestResult | null> {
+async function loadPairData(pair: string) {
   const isCrypto = CRYPTO_SET.has(pair);
   const [c15Res, c60Res] = await Promise.all([
-    fetchServerMarketCandles({
-      pair,
-      timeframe: '15',
-      limit: 1000,
-      range: isCrypto ? undefined : '60d',
-    }),
-    fetchServerMarketCandles({
-      pair,
-      timeframe: '60',
-      limit: 1000,
-      range: isCrypto ? undefined : '60d',
-    }),
+    fetchServerMarketCandles({ pair, timeframe: '15', limit: 1000, range: isCrypto ? undefined : '60d' }),
+    fetchServerMarketCandles({ pair, timeframe: '60', limit: 1000, range: isCrypto ? undefined : '60d' }),
   ]);
+  if (!c15Res || c15Res.candles.length < 120) return null;
+  return { c15Res, c60Res };
+}
 
-  if (!c15Res || c15Res.candles.length < 120) {
-    return null;
-  }
-
+function backtestPair(
+  pair: string,
+  strategy: string,
+  c15Res: { source: string; candles: ServerCandle[] },
+  c60Res: { candles: ServerCandle[] } | null
+): PairBacktestResult {
+  const isCrypto = CRYPTO_SET.has(pair);
   const bars15: ServerCandle[] = c15Res.candles;
   const bars60: ServerCandle[] = c60Res?.candles || [];
 
@@ -81,18 +82,16 @@ async function backtestPair(pair: string): Promise<PairBacktestResult | null> {
 
   const leverage = isCrypto ? 3 : 10;
 
-  // Walk forward strictly candle by candle
   for (let i = 80; i < bars15.length; i++) {
     const bar = bars15[i];
     const nowMs = bar.time * 1000;
 
-    // 1. Manage open position using conservative SL-first intra-bar checks
     if (openPos) {
       const isBuy = openPos.side === 'BUY';
       const adversePx = isBuy ? bar.low : bar.high;
       const favorablePx = isBuy ? bar.high : bar.low;
 
-      // Check adverse first (worst-case intra-bar)
+      // Conservative worst-case: check existing stop BEFORE ratcheting
       const advCheck = evaluatePositionStops(openPos, adversePx);
       let closed = false;
       let exitPx = bar.close;
@@ -135,11 +134,17 @@ async function backtestPair(pair: string): Promise<PairBacktestResult | null> {
           grossLoss += Math.abs(netPnl);
         }
 
+        const lowerReason = closeReason.toLowerCase();
         telemetry.unshift({
           id: `bt_${i}`,
-          strategyName: STRATEGY,
+          strategyName: strategy,
           symbol: pair,
-          type: netPnl > 0 ? 'WIN' : closeReason.toLowerCase().includes('stop') ? 'STOP_LOSS_HIT' : 'LOSS',
+          type:
+            netPnl > 0
+              ? 'WIN'
+              : lowerReason.includes('stop') || lowerReason.includes('breakeven') || lowerReason.includes('trailing')
+                ? 'STOP_LOSS_HIT'
+                : 'LOSS',
           pnlUsd: netPnl,
           pnlPercentage: netPnlPct,
           timestamp: nowMs,
@@ -150,15 +155,13 @@ async function backtestPair(pair: string): Promise<PairBacktestResult | null> {
       continue;
     }
 
-    // 2. Entry scan (no look-ahead)
-    const learningProfile = getStrategyLearningProfile(STRATEGY, pair, telemetry, nowMs);
+    const learningProfile = getStrategyLearningProfile(strategy, pair, telemetry, nowMs);
     if (learningProfile.isOnCooldown) continue;
 
     const window15 = bars15.slice(Math.max(0, i - 119), i + 1);
-    const sig = evaluateStrategySignal(STRATEGY, window15, pair, { learningProfile });
-    if (sig.signal === 'NEUTRAL' || sig.conviction < 0.72) continue;
+    const sig = evaluateStrategySignal(strategy, window15, pair, { learningProfile });
+    if (sig.signal === 'NEUTRAL' || sig.conviction < MIN_CONVICTION) continue;
 
-    // Multi-timeframe H1 filter strictly up to bar.time
     if (bars60.length >= 25) {
       const h1Slice = bars60.filter((h) => h.time <= bar.time).slice(-60);
       if (h1Slice.length >= 25) {
@@ -172,6 +175,10 @@ async function backtestPair(pair: string): Promise<PairBacktestResult | null> {
     }
 
     const assetClass: 'CRYPTO' | 'FOREX' | 'COMMODITY' = pair.includes('XAU') ? 'COMMODITY' : isCrypto ? 'CRYPTO' : 'FOREX';
+    const maxNotional = equity * 0.60;
+    const maxMargin = equity * 0.20;
+    const stopPct = sig.entryPrice > 0 ? Math.abs(sig.entryPrice - sig.stopLoss) / sig.entryPrice : 0.015;
+    const riskBudgetUsd = equity * (RISK_PCT / 100) * learningProfile.sizeMultiplier;
     const unitSize = calculateVolatilityPositionSize({
       accountCapital: equity,
       riskPercentage: RISK_PCT / 100,
@@ -181,8 +188,9 @@ async function backtestPair(pair: string): Promise<PairBacktestResult | null> {
       atr: sig.atr,
     });
     const baseNotional = assetClass === 'FOREX' ? unitSize * 100_000 : unitSize * sig.entryPrice;
-    const rawNotional = baseNotional * learningProfile.sizeMultiplier;
-    const marginUsd = Math.max(25, Math.min(equity * 0.25, (rawNotional > 0 ? rawNotional : equity * 0.1) / leverage));
+    const riskCappedNotional = stopPct > 0 ? riskBudgetUsd / stopPct : maxNotional;
+    const targetNotional = Math.min(maxNotional, Math.max(25, Math.min(baseNotional * learningProfile.sizeMultiplier, riskCappedNotional)));
+    const marginUsd = Math.max(25, Math.min(maxMargin, Number((targetNotional / leverage).toFixed(2))));
 
     openPos = {
       id: `btpos_${i}`,
@@ -200,7 +208,7 @@ async function backtestPair(pair: string): Promise<PairBacktestResult | null> {
       quantity: (marginUsd * leverage) / sig.entryPrice,
       leverage,
       venue: 'DEMO',
-      strategy: STRATEGY,
+      strategy,
       reason: sig.reason || '',
       intelBias: 'NEUTRAL',
       openedAt: nowMs,
@@ -236,43 +244,55 @@ async function backtestPair(pair: string): Promise<PairBacktestResult | null> {
 }
 
 async function main() {
+  const args = process.argv.slice(2);
+  const runAll = args.includes('--all');
+  const stratArg = args.find((a) => a.startsWith('--strategy='));
+  const strategies = runAll
+    ? ['EMA Cross', 'MACD Divergence', 'AI Autopilot (Machine à Cash)']
+    : [stratArg ? stratArg.slice('--strategy='.length) : 'EMA Cross'];
+
   console.log('===============================================================================');
-  console.log('📊 BACKTEST EMPIRIQUE RÉEL (15m + filtre H1 + BE +1R + Trailing +1.5R + Frais)');
-  console.log(`Stratégie : ${STRATEGY} | Capital/paire : $${STARTING_EQUITY} | Risque : ${RISK_PCT}%`);
+  console.log('📊 BACKTEST EMPIRIQUE RÉEL (15m + H1 + BE +1R + Trailing +1.5R + Risk Cap 1%)');
+  console.log(`Capital/paire : $${STARTING_EQUITY} | Risque : ${RISK_PCT}% | Conv min : ${MIN_CONVICTION}`);
   console.log('===============================================================================\n');
 
-  const results: PairBacktestResult[] = [];
+  const cache = new Map<string, { c15Res: { source: string; candles: ServerCandle[] }; c60Res: { candles: ServerCandle[] } | null }>();
   for (const pair of WATCHLIST) {
-    const res = await backtestPair(pair);
-    if (!res) {
-      console.log(`⚠️  ${pair.padEnd(8)} : données historiques insuffisantes`);
-      continue;
-    }
-    results.push(res);
-    console.log(
-      `${res.pair.padEnd(7)} | ${res.source.padEnd(7)} | ${String(res.candles15m).padStart(4)} bougies | ` +
-        `${String(res.trades).padStart(3)} trades (${res.wins}W/${res.losses}L) | WR ${res.winRatePct.toFixed(1).padStart(5)}% | ` +
-        `PF ${res.profitFactor.toFixed(2).padStart(5)} | PnL ${(res.netPnlUsd >= 0 ? '+' : '') + res.netPnlUsd.toFixed(2)}$ | ` +
-        `DD ${res.maxDrawdownPct.toFixed(2)}% | ${res.verdict}`
-    );
+    const loaded = await loadPairData(pair);
+    if (loaded) cache.set(pair, loaded);
+    else console.log(`⚠️  ${pair.padEnd(8)} : données historiques insuffisantes`);
   }
 
-  const totalTrades = results.reduce((s, r) => s + r.trades, 0);
-  const totalWins = results.reduce((s, r) => s + r.wins, 0);
-  const totalGrossProfit = results.reduce((s, r) => s + r.grossProfit, 0);
-  const totalGrossLoss = results.reduce((s, r) => s + r.grossLoss, 0);
-  const totalNet = results.reduce((s, r) => s + r.netPnlUsd, 0);
-  const totalPf = totalGrossLoss > 0 ? totalGrossProfit / totalGrossLoss : 0;
+  for (const strategy of strategies) {
+    console.log(`\n▶ STRATÉGIE : ${strategy}`);
+    const results: PairBacktestResult[] = [];
+    for (const pair of WATCHLIST) {
+      const data = cache.get(pair);
+      if (!data) continue;
+      const res = backtestPair(pair, strategy, data.c15Res, data.c60Res);
+      results.push(res);
+      console.log(
+        `${res.pair.padEnd(7)} | ${res.source.padEnd(7)} | ${String(res.candles15m).padStart(4)} bougies | ` +
+          `${String(res.trades).padStart(3)} trades (${res.wins}W/${res.losses}L) | WR ${res.winRatePct.toFixed(1).padStart(5)}% | ` +
+          `PF ${res.profitFactor.toFixed(2).padStart(5)} | PnL ${(res.netPnlUsd >= 0 ? '+' : '') + res.netPnlUsd.toFixed(2)}$ | ` +
+          `DD ${res.maxDrawdownPct.toFixed(2)}% | ${res.verdict}`
+      );
+    }
 
-  console.log('\n-------------------------------------------------------------------------------');
-  console.log(
-    `TOTAL   | ${totalTrades} trades (${totalWins}W/${totalTrades - totalWins}L) | ` +
-      `WR ${totalTrades > 0 ? ((totalWins / totalTrades) * 100).toFixed(1) : '0.0'}% | ` +
-      `PF ${totalPf.toFixed(2)} | PnL ${(totalNet >= 0 ? '+' : '') + totalNet.toFixed(2)}$`
-  );
-  console.log('-------------------------------------------------------------------------------');
-  console.log('Note: les crypto Binance fournissent max 1000 bougies 15m (~10.4 jours) par appel ;');
-  console.log('les paires Forex/Or Yahoo fournissent jusqu’à 60 jours (plafond API 1000 bougies).');
+    const totalTrades = results.reduce((s, r) => s + r.trades, 0);
+    const totalWins = results.reduce((s, r) => s + r.wins, 0);
+    const totalGrossProfit = results.reduce((s, r) => s + r.grossProfit, 0);
+    const totalGrossLoss = results.reduce((s, r) => s + r.grossLoss, 0);
+    const totalNet = results.reduce((s, r) => s + r.netPnlUsd, 0);
+    const totalPf = totalGrossLoss > 0 ? totalGrossProfit / totalGrossLoss : 0;
+
+    console.log('-------------------------------------------------------------------------------');
+    console.log(
+      `TOTAL   | ${totalTrades} trades (${totalWins}W/${totalTrades - totalWins}L) | ` +
+        `WR ${totalTrades > 0 ? ((totalWins / totalTrades) * 100).toFixed(1) : '0.0'}% | ` +
+        `PF ${totalPf.toFixed(2)} | PnL ${(totalNet >= 0 ? '+' : '') + totalNet.toFixed(2)}$`
+    );
+  }
 }
 
 main().catch((err) => {

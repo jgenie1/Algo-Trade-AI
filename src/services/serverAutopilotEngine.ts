@@ -128,6 +128,11 @@ export interface ServerVenueReadiness {
   binanceRegion: 'GLOBAL' | 'US' | 'TESTNET';
   telegramConfigured: boolean;
   discordConfigured: boolean;
+  persistence: {
+    stateLocation: 'custom' | 'home' | 'local' | 'tmp';
+    cloudSyncConfigured: boolean;
+    lastCloudSyncAt: number;
+  };
 }
 
 export interface ServerAutopilotBackup {
@@ -176,6 +181,7 @@ function createDefaultState(): ServerAutopilotState {
 }
 
 let resolvedStatePath: string | null = null;
+let resolvedStateLocation: 'custom' | 'home' | 'local' | 'tmp' = 'local';
 function tryWritableStatePath(candidatePath: string): boolean {
   try {
     const dir = path.dirname(candidatePath);
@@ -195,17 +201,39 @@ function getStateFilePath(): string {
   const customPath = (process.env.AUTOPILOT_STATE_PATH || '').trim();
   if (customPath && tryWritableStatePath(customPath)) {
     resolvedStatePath = path.resolve(customPath);
+    resolvedStateLocation = 'custom';
     return resolvedStatePath;
+  }
+
+  // In production (Hostinger / VPS), persist outside cwd so Git redeploys don't wipe state
+  if (process.env.NODE_ENV === 'production') {
+    const homeDir = os.homedir();
+    if (homeDir) {
+      const homePath = path.join(homeDir, '.algotrade-ai', 'autopilot-state.json');
+      if (tryWritableStatePath(homePath)) {
+        resolvedStatePath = homePath;
+        resolvedStateLocation = 'home';
+        return resolvedStatePath;
+      }
+    }
   }
 
   const primaryPath = path.join(process.cwd(), 'data', 'autopilot-state.json');
   if (tryWritableStatePath(primaryPath)) {
     resolvedStatePath = primaryPath;
+    resolvedStateLocation = 'local';
     return resolvedStatePath;
   }
 
   resolvedStatePath = path.join(os.tmpdir(), 'algotrade-autopilot-state.json');
+  resolvedStateLocation = 'tmp';
   return resolvedStatePath;
+}
+
+function getCloudSyncConfig(): { url: string; token: string; configured: boolean } {
+  const url = (process.env.AUTOPILOT_CLOUD_SYNC_URL || '').trim();
+  const token = (process.env.AUTOPILOT_CLOUD_SYNC_TOKEN || '').trim();
+  return { url, token, configured: Boolean(url && /^https?:\/\//i.test(url)) };
 }
 
 function getServerNotificationConfig() {
@@ -298,7 +326,65 @@ const g = globalThis as unknown as {
   __algotradeAutopilotTimer?: ReturnType<typeof setInterval>;
   __algotradeAutopilotBootTimeout?: ReturnType<typeof setTimeout>;
   __algotradeAutopilotRunning?: boolean;
+  __algotradeAutopilotCloudHydrated?: boolean;
+  __algotradeAutopilotLastCloudSyncAt?: number;
 };
+
+async function syncStateToCloud(state: ServerAutopilotState, forceImmediate = false): Promise<void> {
+  const cfg = getCloudSyncConfig();
+  if (!cfg.configured) return;
+  const now = Date.now();
+  const lastSync = g.__algotradeAutopilotLastCloudSyncAt || 0;
+  if (!forceImmediate && now - lastSync < 30_000) return;
+  g.__algotradeAutopilotLastCloudSyncAt = now;
+
+  try {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (cfg.token) headers['Authorization'] = `Bearer ${cfg.token}`;
+    await fetch(cfg.url, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ exportedAt: new Date(now).toISOString(), version: 1, state }),
+      signal: AbortSignal.timeout(4000),
+    });
+  } catch {
+    // Non-blocking best-effort cloud backup
+  }
+}
+
+export async function hydrateAutopilotFromCloudOnce(): Promise<boolean> {
+  if (g.__algotradeAutopilotCloudHydrated) return false;
+  g.__algotradeAutopilotCloudHydrated = true;
+
+  const cfg = getCloudSyncConfig();
+  if (!cfg.configured) return false;
+
+  const current = loadState();
+  if (current.stats.cyclesCompleted > 0 || current.closedTrades.length > 0) {
+    return false;
+  }
+
+  try {
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (cfg.token) headers['Authorization'] = `Bearer ${cfg.token}`;
+    const res = await fetch(cfg.url, {
+      method: 'GET',
+      headers,
+      cache: 'no-store',
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!res.ok) return false;
+    const raw = await res.json();
+    const restored = importAutopilotBackup(raw);
+    if (restored.success) {
+      g.__algotradeAutopilotLastCloudSyncAt = Date.now();
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
 
 function loadState(): ServerAutopilotState {
   if (g.__algotradeAutopilotState) {
@@ -335,7 +421,7 @@ function loadState(): ServerAutopilotState {
   return fresh;
 }
 
-function saveState(state: ServerAutopilotState): void {
+function saveState(state: ServerAutopilotState, forceCloudSync = false): void {
   g.__algotradeAutopilotState = state;
   const filePath = getStateFilePath();
   const tmpPath = `${filePath}.${process.pid}.tmp`;
@@ -348,6 +434,7 @@ function saveState(state: ServerAutopilotState): void {
       if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
     } catch {}
   }
+  syncStateToCloud(state, forceCloudSync).catch(() => {});
 }
 
 function pushLog(state: ServerAutopilotState, level: ServerAutopilotLog['level'], message: string): void {
@@ -461,6 +548,9 @@ export async function getServerVenueReadiness(): Promise<ServerVenueReadiness> {
   }
 
   const notifCfg = getServerNotificationConfig();
+  const cloudCfg = getCloudSyncConfig();
+  // Ensure state path is resolved so stateLocation reflects the active storage tier
+  getStateFilePath();
   return {
     mt5Configured,
     mt5Live,
@@ -469,6 +559,11 @@ export async function getServerVenueReadiness(): Promise<ServerVenueReadiness> {
     binanceRegion: binCfg?.region || ((process.env.BINANCE_REGION || 'GLOBAL').toUpperCase() === 'US' ? 'US' : (process.env.BINANCE_REGION || 'GLOBAL').toUpperCase() === 'TESTNET' ? 'TESTNET' : 'GLOBAL'),
     telegramConfigured: notifCfg.telegramConfigured,
     discordConfigured: notifCfg.discordConfigured,
+    persistence: {
+      stateLocation: resolvedStateLocation,
+      cloudSyncConfigured: cloudCfg.configured,
+      lastCloudSyncAt: g.__algotradeAutopilotLastCloudSyncAt || 0,
+    },
   };
 }
 
@@ -1263,6 +1358,7 @@ export function importAutopilotBackup(raw: unknown): { success: boolean; state: 
 export function ensureAutopilotSchedulerStarted(): void {
   if (g.__algotradeAutopilotTimer) return;
   loadState();
+  hydrateAutopilotFromCloudOnce().catch(() => {});
 
   const bootTimeout = setTimeout(() => {
     runAutopilotCycle().catch((err) => {
