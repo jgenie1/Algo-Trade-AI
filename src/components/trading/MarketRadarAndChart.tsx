@@ -77,24 +77,27 @@ export default function MarketRadarAndChart({
           'XRP': 'XRPUSDT', 'ADA': 'ADAUSDT', 'DOGE': 'DOGEUSDT', 'LINK': 'LINKUSDT', 'AVAX': 'AVAXUSDT'
         };
 
-        try {
-          const bRes = await fetch(`https://api.binance.com/api/v3/ticker/24hr?symbols=${JSON.stringify(cryptoSymbols)}`, { cache: 'no-store' });
-          if (bRes.ok) {
-            const tickers = await bRes.json();
-            if (Array.isArray(tickers)) {
-              for (const [key, bSymbol] of Object.entries(cryptoKeyMap)) {
-                const item = tickers.find((t: any) => t.symbol === bSymbol);
-                if (item) {
-                  nextMetrics[key] = {
-                    rsi: null,
-                    change24h: !isNaN(parseFloat(item.priceChangePercent)) ? parseFloat(item.priceChangePercent) : 0
-                  };
+        for (const bHost of ['https://data-api.binance.vision', 'https://api.binance.com']) {
+          try {
+            const bRes = await fetch(`${bHost}/api/v3/ticker/24hr?symbols=${JSON.stringify(cryptoSymbols)}`, { cache: 'no-store' });
+            if (bRes.ok) {
+              const tickers = await bRes.json();
+              if (Array.isArray(tickers)) {
+                for (const [key, bSymbol] of Object.entries(cryptoKeyMap)) {
+                  const item = tickers.find((t: any) => t.symbol === bSymbol);
+                  if (item) {
+                    nextMetrics[key] = {
+                      rsi: null,
+                      change24h: !isNaN(parseFloat(item.priceChangePercent)) ? parseFloat(item.priceChangePercent) : 0
+                    };
+                  }
                 }
+                break;
               }
             }
+          } catch (e) {
+            console.warn("Échec du scan 24h ticker Binance:", e);
           }
-        } catch (e) {
-          console.warn("Échec du scan 24h ticker Binance:", e);
         }
 
         // 2. Calcul RSI authentique et variation Forex/Métaux via bougies réelles

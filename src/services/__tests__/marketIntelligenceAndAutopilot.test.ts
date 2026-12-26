@@ -179,7 +179,35 @@ async function runTests() {
   const tpCheck = evaluatePositionStops(pos, 104.3);
   assert.equal(tpCheck.shouldClose, true);
   assert.equal(tpCheck.closeReason, 'Take Profit atteint');
-  console.log('✅ Autopilot fail-closed REAL, breakeven (+1R), trailing (+1.5R) et TP validés.');
+
+  // Intrabar Breakeven stop hit fills near stop price (prevents exaggerated SOL-like close slippage)
+  const bePos: ServerPosition = { ...pos, entryPrice: 61.95, initialStopLoss: 60.5, stopLoss: 61.99, breakevenMoved: true, takeProfit: 65 };
+  const beIntrabar = evaluatePositionStops(bePos, 62.5, { high: 62.8, low: 61.8 });
+  assert.equal(beIntrabar.shouldClose, true);
+  assert.equal(beIntrabar.closeReason, 'Breakeven atteint');
+  assert.equal(beIntrabar.suggestedExitPrice, 61.99);
+
+  // Opposite bearish news (-18) suppresses EMA Cross BUY (< 0.85 conviction)
+  const bearIntel = evaluateSymbolIntelligence('ETH', {
+    ...snap,
+    upcomingHighImpactEvents: [],
+    headlines: [
+      {
+        title: 'Ethereum sees sell-off and bearish outflows today',
+        link: 'https://example.com',
+        source: 'Cointelegraph',
+        publishedAt: now - 15 * 60 * 1000,
+        sentiment: 'BEARISH',
+        score: -30,
+        tags: ['ETH', 'CRYPTO'],
+        isCriticalRisk: false,
+      },
+    ],
+  }, now);
+  assert.ok(bearIntel.sentimentScore <= -18, 'Bearish ETH news should produce negative score <= -18');
+  const emaBlocked = evaluateStrategySignal('EMA Cross', candles, 'ETHUSDT', { marketIntel: bearIntel });
+  assert.notEqual(emaBlocked.signal, 'BUY', 'EMA Cross must not BUY against bearish news (<= -18)');
+  console.log('✅ Autopilot fail-closed REAL, breakeven (+1R), trailing (+1.5R), TP et filtre news bearish validés.');
 
   console.log('\n--- TEST 6: Autopilot backup export / import validation & REAL-mode downgrade ---');
   const exported = exportAutopilotBackup();

@@ -531,8 +531,13 @@ function recordClosedTradeAndTelemetry(
     state.closedTrades = state.closedTrades.slice(0, 200);
   }
 
+  const lowerReason = closeReason.toLowerCase();
   const telemetryType: TradeTelemetryEvent['type'] =
-    pnlUsd > 0 ? 'WIN' : closeReason.toLowerCase().includes('stop') ? 'STOP_LOSS_HIT' : 'LOSS';
+    pnlUsd > 0
+      ? 'WIN'
+      : lowerReason.includes('stop') || lowerReason.includes('breakeven') || lowerReason.includes('trailing')
+        ? 'STOP_LOSS_HIT'
+        : 'LOSS';
   state.telemetry.unshift({
     id: `stel_${now}_${Math.random().toString(36).slice(2, 6)}`,
     botId: 'server-autopilot-24x7',
@@ -561,13 +566,15 @@ function recordClosedTradeAndTelemetry(
  */
 export function evaluatePositionStops(
   pos: ServerPosition,
-  currentPrice: number
+  currentPrice: number,
+  intrabar?: { high?: number; low?: number }
 ): {
   updatedStopLoss: number;
   breakevenMoved: boolean;
   trailingActive: boolean;
   shouldClose: boolean;
   closeReason?: string;
+  suggestedExitPrice?: number;
   unrealizedPnlUsd: number;
   unrealizedPnlPct: number;
 } {
@@ -578,14 +585,81 @@ export function evaluatePositionStops(
   const unrealizedPnlUsd = Number((pos.marginUsd * pctMove * pos.leverage).toFixed(2));
   const unrealizedPnlPct = Number((pctMove * 100 * pos.leverage).toFixed(2));
 
+  const favorablePrice = isBuy
+    ? Math.max(currentPrice, intrabar?.high ?? currentPrice)
+    : Math.min(currentPrice, intrabar?.low ?? currentPrice);
+  const adversePrice = isBuy
+    ? Math.min(currentPrice, intrabar?.low ?? currentPrice)
+    : Math.max(currentPrice, intrabar?.high ?? currentPrice);
+
   const initialRisk = Math.abs(pos.entryPrice - pos.initialStopLoss);
-  const currentR = initialRisk > 0 ? priceDiff / initialRisk : 0;
+  const currentR = initialRisk > 0 ? ((favorablePrice - pos.entryPrice) * dir) / initialRisk : 0;
 
   let updatedStopLoss = pos.stopLoss;
   let breakevenMoved = pos.breakevenMoved;
   let trailingActive = pos.trailingActive;
 
-  // 1. Auto-Breakeven at +1.0R (asset-appropriate buffer covering realistic spread/fees)
+  // 1. Check SL / Trailing / TP triggers against EXISTING stop BEFORE ratcheting on the same bar
+  if (isBuy) {
+    if (adversePrice <= updatedStopLoss) {
+      // Fill at stop price unless currentPrice is strictly gapped worse on a close-only snapshot
+      const fillPrice = currentPrice <= updatedStopLoss && (intrabar?.low === undefined || currentPrice < updatedStopLoss)
+        ? Math.max(currentPrice, updatedStopLoss * 0.995)
+        : updatedStopLoss;
+      return {
+        updatedStopLoss,
+        breakevenMoved,
+        trailingActive,
+        shouldClose: true,
+        closeReason: trailingActive ? 'Trailing Stop déclenché' : breakevenMoved ? 'Breakeven atteint' : 'Stop Loss atteint',
+        suggestedExitPrice: Number(fillPrice.toFixed(6)),
+        unrealizedPnlUsd,
+        unrealizedPnlPct,
+      };
+    }
+    if (favorablePrice >= pos.takeProfit) {
+      return {
+        updatedStopLoss,
+        breakevenMoved,
+        trailingActive,
+        shouldClose: true,
+        closeReason: 'Take Profit atteint',
+        suggestedExitPrice: pos.takeProfit,
+        unrealizedPnlUsd,
+        unrealizedPnlPct,
+      };
+    }
+  } else {
+    if (adversePrice >= updatedStopLoss) {
+      const fillPrice = currentPrice >= updatedStopLoss && (intrabar?.high === undefined || currentPrice > updatedStopLoss)
+        ? Math.min(currentPrice, updatedStopLoss * 1.005)
+        : updatedStopLoss;
+      return {
+        updatedStopLoss,
+        breakevenMoved,
+        trailingActive,
+        shouldClose: true,
+        closeReason: trailingActive ? 'Trailing Stop déclenché' : breakevenMoved ? 'Breakeven atteint' : 'Stop Loss atteint',
+        suggestedExitPrice: Number(fillPrice.toFixed(6)),
+        unrealizedPnlUsd,
+        unrealizedPnlPct,
+      };
+    }
+    if (favorablePrice <= pos.takeProfit) {
+      return {
+        updatedStopLoss,
+        breakevenMoved,
+        trailingActive,
+        shouldClose: true,
+        closeReason: 'Take Profit atteint',
+        suggestedExitPrice: pos.takeProfit,
+        unrealizedPnlUsd,
+        unrealizedPnlPct,
+      };
+    }
+  }
+
+  // 2. Auto-Breakeven at +1.0R (asset-appropriate buffer covering realistic spread/fees)
   const isForexBe = ['EUR', 'GBP', 'JPY', 'AUD', 'CAD', 'CHF', 'NZD'].some(c => pos.pair.toUpperCase().includes(c)) && !pos.pair.toUpperCase().includes('XAU') && !pos.pair.toUpperCase().includes('XAG');
   const beBufferPct = isForexBe ? 0.00015 : (pos.pair.toUpperCase().includes('XAU') || pos.pair.toUpperCase().includes('GOLD') ? 0.0003 : 0.0006);
   if (!breakevenMoved && currentR >= 1.0) {
@@ -596,63 +670,14 @@ export function evaluatePositionStops(
     }
   }
 
-  // 2. ATR Trailing Stop at +1.5R (never moves backwards)
+  // 3. ATR Trailing Stop at +1.5R (never moves backwards)
   if (currentR >= 1.5 && pos.atr > 0) {
     const trailDist = Math.max(pos.atr * 0.85, pos.entryPrice * 0.0015);
-    const candidateSl = isBuy ? currentPrice - trailDist : currentPrice + trailDist;
+    const candidateSl = isBuy ? favorablePrice - trailDist : favorablePrice + trailDist;
     if ((isBuy && candidateSl > updatedStopLoss) || (!isBuy && candidateSl < updatedStopLoss)) {
       updatedStopLoss = Number(candidateSl.toFixed(6));
       trailingActive = true;
       breakevenMoved = true;
-    }
-  }
-
-  // 3. Check SL / Trailing / TP triggers
-  if (isBuy) {
-    if (currentPrice <= updatedStopLoss) {
-      return {
-        updatedStopLoss,
-        breakevenMoved,
-        trailingActive,
-        shouldClose: true,
-        closeReason: trailingActive ? 'Trailing Stop déclenché' : breakevenMoved ? 'Breakeven atteint' : 'Stop Loss atteint',
-        unrealizedPnlUsd,
-        unrealizedPnlPct,
-      };
-    }
-    if (currentPrice >= pos.takeProfit) {
-      return {
-        updatedStopLoss,
-        breakevenMoved,
-        trailingActive,
-        shouldClose: true,
-        closeReason: 'Take Profit atteint',
-        unrealizedPnlUsd,
-        unrealizedPnlPct,
-      };
-    }
-  } else {
-    if (currentPrice >= updatedStopLoss) {
-      return {
-        updatedStopLoss,
-        breakevenMoved,
-        trailingActive,
-        shouldClose: true,
-        closeReason: trailingActive ? 'Trailing Stop déclenché' : breakevenMoved ? 'Breakeven atteint' : 'Stop Loss atteint',
-        unrealizedPnlUsd,
-        unrealizedPnlPct,
-      };
-    }
-    if (currentPrice <= pos.takeProfit) {
-      return {
-        updatedStopLoss,
-        breakevenMoved,
-        trailingActive,
-        shouldClose: true,
-        closeReason: 'Take Profit atteint',
-        unrealizedPnlUsd,
-        unrealizedPnlPct,
-      };
     }
   }
 
@@ -780,8 +805,15 @@ export async function runAutopilotCycle(opts?: { force?: boolean }): Promise<Ser
     for (const pos of snapshotPositions) {
       const candleData = await fetchServerMarketCandles({ pair: pos.pair, timeframe: '15', limit: 5 });
       if (!candleData || candleData.candles.length === 0) continue;
-      const livePx = candleData.candles[candleData.candles.length - 1].close;
-      const check = evaluatePositionStops(pos, livePx);
+      const lastBar = candleData.candles[candleData.candles.length - 1];
+      const livePx = lastBar.close;
+      // Only check intrabar high/low for bars that closed/opened after the position opened
+      const barOpenedAfterEntry = lastBar.time * 1000 >= pos.openedAt;
+      const check = evaluatePositionStops(
+        pos,
+        livePx,
+        barOpenedAfterEntry ? { high: lastBar.high, low: lastBar.low } : undefined
+      );
 
       const targetPos = state.positions.find(p => p.id === pos.id);
       if (!targetPos) continue;
@@ -810,7 +842,7 @@ export async function runAutopilotCycle(opts?: { force?: boolean }): Promise<Ser
       }
 
       if (check.shouldClose && check.closeReason) {
-        await closePositionInternal(state, targetPos, livePx, check.closeReason);
+        await closePositionInternal(state, targetPos, check.suggestedExitPrice ?? livePx, check.closeReason);
       }
     }
 
@@ -865,9 +897,13 @@ export async function runAutopilotCycle(opts?: { force?: boolean }): Promise<Ser
         if (!c15 || c15.candles.length < 30) {
           continue;
         }
+        const lastBarTsMs = c15.candles[c15.candles.length - 1].time * 1000;
+        if (isCryptoPair(pair) && now - lastBarTsMs > 45 * 60 * 1000) {
+          continue;
+        }
 
         const sig = evaluateStrategySignal(state.strategy, c15.candles, pair, { marketIntel, learningProfile });
-        if (sig.signal === 'NEUTRAL' || sig.conviction < 0.72) {
+        if (sig.signal === 'NEUTRAL' || sig.conviction < 0.76) {
           continue;
         }
 
@@ -896,6 +932,11 @@ export async function runAutopilotCycle(opts?: { force?: boolean }): Promise<Ser
             : isCryptoPair(pair)
               ? 'CRYPTO'
               : 'FOREX';
+        const maxNotional = baseCapital * 0.60;
+        const maxMargin = baseCapital * 0.20;
+        // Strict risk-budget cap: never risk more than riskPerTradePct of account capital per trade
+        const stopPct = sig.entryPrice > 0 ? Math.abs(sig.entryPrice - sig.stopLoss) / sig.entryPrice : 0.015;
+        const riskBudgetUsd = baseCapital * (state.riskPerTradePct / 100) * learningProfile.sizeMultiplier;
         const unitSize = calculateVolatilityPositionSize({
           accountCapital: baseCapital,
           riskPercentage: state.riskPerTradePct / 100,
@@ -904,11 +945,11 @@ export async function runAutopilotCycle(opts?: { force?: boolean }): Promise<Ser
           assetClass,
           atr: sig.atr,
         });
-        const maxMargin = baseCapital * 0.25;
         // FOREX calculateVolatilityPositionSize returns standard lots (1 lot = 100,000 units)
         const baseNotional = assetClass === 'FOREX' ? unitSize * 100_000 : unitSize * sig.entryPrice;
-        const rawNotional = baseNotional * learningProfile.sizeMultiplier;
-        const marginUsd = Math.max(25, Math.min(maxMargin, Number(((rawNotional > 0 ? rawNotional : baseCapital * 0.1) / leverage).toFixed(2))));
+        const riskCappedNotional = stopPct > 0 ? riskBudgetUsd / stopPct : maxNotional;
+        const targetNotional = Math.min(maxNotional, Math.max(25, Math.min(baseNotional * learningProfile.sizeMultiplier, riskCappedNotional)));
+        const marginUsd = Math.max(25, Math.min(maxMargin, Number((targetNotional / leverage).toFixed(2))));
 
         if (state.mode === 'DEMO') {
           if (state.demoBalance < marginUsd || marginUsd < 25) continue;

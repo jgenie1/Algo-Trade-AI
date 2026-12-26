@@ -169,13 +169,14 @@ export default function ManualOrderForm({
   }, [tradingMode]);
 
   // Synchronisation automatique de la paire sélectionnée lors du basculement Démo <-> Réel
+  // Préserve les paires crypto (BTC/ETH/SOL...) et Forex/Métaux si MT5/Binance sont utilisables
   React.useEffect(() => {
     if (tradingMode === 'REAL') {
-      if (!selectedPair.startsWith('SOL:')) {
+      if (selectedPair === 'ALL' || selectedPair === 'SOLANA') {
         if (trendingCoins.length > 0) {
           setSelectedPair(`SOL:${trendingCoins[0].mint}:${trendingCoins[0].symbol}`);
         } else {
-          setSelectedPair('SOL:DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263:BONK');
+          setSelectedPair('SOL');
         }
       }
     } else if (tradingMode === 'DEMO') {

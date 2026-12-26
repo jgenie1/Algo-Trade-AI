@@ -473,6 +473,16 @@ export default function ServerAutopilotPanel({ compact = false }: { compact?: bo
         </div>
       </div>
 
+      {/* Security Notice when AUTOPILOT_ADMIN_TOKEN is unset */}
+      {authRequired === false && (
+        <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 px-3.5 py-2 flex items-center gap-2 text-[11px] text-amber-200">
+          <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0" />
+          <span>
+            <strong>Protection admin non activée :</strong> définissez <code className="font-mono bg-black/40 px-1 rounded">AUTOPILOT_ADMIN_TOKEN</code> dans les variables d&apos;environnement Hostinger pour verrouiller les actions <code className="font-mono bg-black/40 px-1 rounded">/api/autopilot</code>.
+          </span>
+        </div>
+      )}
+
       {/* Collapsible 24/7 Settings Panel */}
       {showSettings && (
         <form

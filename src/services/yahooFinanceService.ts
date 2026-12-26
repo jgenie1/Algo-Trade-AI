@@ -198,38 +198,40 @@ export async function fetchLiveMarketData(
       }
     }
 
-    // --- SOURCE 2 : BINANCE API DIRECTE (CRYPTO ON-MARKET) ---
+    // --- SOURCE 2 : BINANCE API DIRECTE (mirror data-api.binance.vision en premier pour éviter HTTP 451) ---
     const binanceSymbol = binanceSymbolMap[cleanSymbol];
     if (binanceSymbol) {
-      try {
-        const interval = binanceIntervalMap[timeframe] || '15m';
-        const res = await fetchWithTimeout(
-          `https://api.binance.com/api/v3/klines?symbol=${binanceSymbol}&interval=${interval}&limit=${limit}`,
-          { cache: 'no-store' },
-          7000
-        );
+      const interval = binanceIntervalMap[timeframe] || '15m';
+      for (const bHost of ['https://data-api.binance.vision', 'https://api.binance.com']) {
+        try {
+          const res = await fetchWithTimeout(
+            `${bHost}/api/v3/klines?symbol=${binanceSymbol}&interval=${interval}&limit=${limit}`,
+            { cache: 'no-store' },
+            6000
+          );
 
-        if (res.ok) {
-          const rawKlines = await res.json();
-          if (Array.isArray(rawKlines) && rawKlines.length > 0) {
-            const candles: Candle[] = rawKlines.map((k: any) => ({
-              time: Math.floor(k[0] / 1000),
-              open: parseFloat(k[1]),
-              high: parseFloat(k[2]),
-              low: parseFloat(k[3]),
-              close: parseFloat(k[4]),
-              volume: parseFloat(k[5] || '0'),
-            }));
+          if (res.ok) {
+            const rawKlines = await res.json();
+            if (Array.isArray(rawKlines) && rawKlines.length > 0) {
+              const candles: Candle[] = rawKlines.map((k: any) => ({
+                time: Math.floor(k[0] / 1000),
+                open: parseFloat(k[1]),
+                high: parseFloat(k[2]),
+                low: parseFloat(k[3]),
+                close: parseFloat(k[4]),
+                volume: parseFloat(k[5] || '0'),
+              }));
 
-            if (candles.length > 0) {
-              updateLiveMarketPrice(cleanSymbol, candles[candles.length - 1].close);
+              if (candles.length > 0) {
+                updateLiveMarketPrice(cleanSymbol, candles[candles.length - 1].close);
+              }
+
+              candleCache[cacheKey] = { candles: candles.map(c => ({ ...c })), timestamp: Date.now(), ttlMs };
+              return candles.map(c => ({ ...c }));
             }
-
-            candleCache[cacheKey] = { candles: candles.map(c => ({ ...c })), timestamp: Date.now(), ttlMs };
-            return candles.map(c => ({ ...c }));
           }
-        }
-      } catch (e) {}
+        } catch (e) {}
+      }
     }
 
     // --- SOURCE 3 : YAHOO FINANCE CHART API DIRECTE (SERVER-SIDE / NODE ONLY) ---

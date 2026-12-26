@@ -201,18 +201,20 @@ export function evaluateStrategySignal(
   const emaSeries = indicators.ema || [];
   const currentEma = emaSeries.length > 0 ? emaSeries[emaSeries.length - 1] : currentPrice;
 
-  // Calculate Macro EMA 50 & 200 for trend alignment filter
-  let ema50 = candles[0].close;
-  const k50 = 2 / (50 + 1);
-  for (let i = 1; i < candles.length; i++) {
-    ema50 = candles[i].close * k50 + ema50 * (1 - k50);
-  }
+  // Helper EMA series for true fast/slow crossover detection
+  const computeEmaSeries = (period: number): number[] => {
+    const out: number[] = [candles[0].close];
+    const k = 2 / (period + 1);
+    for (let i = 1; i < candles.length; i++) {
+      out.push(candles[i].close * k + out[i - 1] * (1 - k));
+    }
+    return out;
+  };
 
-  let ema200 = candles[0].close;
-  const k200 = 2 / (200 + 1);
-  for (let i = 1; i < candles.length; i++) {
-    ema200 = candles[i].close * k200 + ema200 * (1 - k200);
-  }
+  const ema50Series = computeEmaSeries(50);
+  const ema50 = ema50Series[ema50Series.length - 1];
+  const ema200Series = computeEmaSeries(200);
+  const ema200 = ema200Series[ema200Series.length - 1];
 
   // Symbol classification and overextension rubber-band boundaries
   const cleanSym = (symbol || '').toUpperCase().replace(/^FX:/, '').replace(/\//g, '').replace('USDT', '').replace('-USD', '').replace('=X', '').replace('=F', '');
@@ -235,23 +237,37 @@ export function evaluateStrategySignal(
 
   switch (strategyName) {
     case 'EMA Cross': {
-      const prevPrice = candles[candles.length - 2].close;
-      if (currentPrice > currentEma && prevPrice <= currentEma && notOverextendedLong) {
+      // True fast/slow crossover (EMA 9 vs EMA 21) aligned with macro EMA 50 & RSI bounds
+      const ema9Series = computeEmaSeries(9);
+      const ema21Series = computeEmaSeries(21);
+      const last = candles.length - 1;
+      const prev = last - 1;
+      const fastNow = ema9Series[last];
+      const slowNow = ema21Series[last];
+      const fastPrev = ema9Series[prev];
+      const slowPrev = ema21Series[prev];
+
+      const bullishCross = fastPrev <= slowPrev && fastNow > slowNow;
+      const bearishCross = fastPrev >= slowPrev && fastNow < slowNow;
+      const bullishTrend = fastNow > slowNow && currentPrice > slowNow && currentRsi >= 45 && currentRsi <= 66 && currentAdx >= 22;
+      const bearishTrend = fastNow < slowNow && currentPrice < slowNow && currentRsi <= 55 && currentRsi >= 34 && currentAdx >= 22;
+
+      if (bullishCross && currentPrice >= ema50 * 0.998 && currentRsi >= 45 && currentRsi <= 70 && notOverextendedLong) {
         rawSignal = 'BUY';
-        conviction = 0.75;
-        reason = 'Bullish EMA Cross above dynamic trendline';
-      } else if (currentPrice < currentEma && prevPrice >= currentEma && notOverextendedShort) {
+        conviction = 0.80;
+        reason = `Croisement haussier EMA 9/21 confirmé (RSI ${currentRsi.toFixed(1)}, ADX ${currentAdx.toFixed(0)})`;
+      } else if (bearishCross && currentPrice <= ema50 * 1.002 && currentRsi <= 55 && currentRsi >= 30 && notOverextendedShort) {
         rawSignal = 'SELL';
-        conviction = 0.75;
-        reason = 'Bearish EMA Cross below dynamic trendline';
-      } else if (currentPrice > currentEma && notOverextendedLong) {
+        conviction = 0.80;
+        reason = `Croisement baissier EMA 9/21 confirmé (RSI ${currentRsi.toFixed(1)}, ADX ${currentAdx.toFixed(0)})`;
+      } else if (bullishTrend && currentPrice >= ema50 && notOverextendedLong) {
         rawSignal = 'BUY';
-        conviction = 0.65;
-        reason = 'Trend-following continuation above EMA';
-      } else if (currentPrice < currentEma && notOverextendedShort) {
+        conviction = 0.68;
+        reason = `Continuation haussière EMA 9>21 (RSI ${currentRsi.toFixed(1)}, ADX ${currentAdx.toFixed(0)})`;
+      } else if (bearishTrend && currentPrice <= ema50 && notOverextendedShort) {
         rawSignal = 'SELL';
-        conviction = 0.65;
-        reason = 'Trend-following continuation below EMA';
+        conviction = 0.68;
+        reason = `Continuation baissière EMA 9<21 (RSI ${currentRsi.toFixed(1)}, ADX ${currentAdx.toFixed(0)})`;
       }
       break;
     }
@@ -389,7 +405,7 @@ export function evaluateStrategySignal(
     } else if ((rawSignal === 'BUY' && intel.sentimentScore >= 20) || (rawSignal === 'SELL' && intel.sentimentScore <= -20)) {
       conviction = Math.min(0.98, conviction + 0.08);
       reason = `${reason} • News ${intel.bias} (${intel.sentimentScore >= 0 ? '+' : ''}${intel.sentimentScore})`;
-    } else if ((rawSignal === 'BUY' && intel.sentimentScore <= -35) || (rawSignal === 'SELL' && intel.sentimentScore >= 35)) {
+    } else if ((rawSignal === 'BUY' && intel.sentimentScore <= -18) || (rawSignal === 'SELL' && intel.sentimentScore >= 18)) {
       if (conviction < 0.85) {
         rawSignal = 'NEUTRAL';
         conviction = 0.25;

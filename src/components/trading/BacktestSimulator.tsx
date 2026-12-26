@@ -6,12 +6,13 @@ import { Input } from '@/components/ui/input';
 import { Select,SelectContent,SelectItem,SelectTrigger,SelectValue } from '@/components/ui/select';
 import { currencyPairs,timeframes } from '@/hooks/useTradingEngine';
 import { runBacktest,type BacktestResult } from '@/services/backtestService';
+import { VALID_STRATEGIES } from '@/services/strategyEngine';
 import { BarChart2,Play,RefreshCw } from 'lucide-react';
 import React,{ useState } from 'react';
 
 export default function BacktestSimulator() {
   const [pair, setPair] = useState<string>('FX:EURUSD');
-  const [strategy, setStrategy] = useState<string>('AI Autopilot (Machine à Cash)');
+  const [strategy, setStrategy] = useState<string>('EMA Cross');
   const [timeframe, setTimeframe] = useState<string>('15');
   const [initialBalance, setInitialBalance] = useState<number>(10000);
   const [capitalPerTrade] = useState<number>(1000);
@@ -75,12 +76,9 @@ export default function BacktestSimulator() {
                 <SelectValue placeholder="Stratégie" />
               </SelectTrigger>
               <SelectContent className="bg-[#14101a] text-white border-white/10">
-                <SelectItem value="AI Autopilot (Machine à Cash)">🤖 IA Autopilot</SelectItem>
-                <SelectItem value="SuperTrend Momentum">⚡ SuperTrend Momentum</SelectItem>
-                <SelectItem value="VWAP Breakout">📊 VWAP Breakout</SelectItem>
-                <SelectItem value="RSI Pullback">📈 RSI Pullback</SelectItem>
-                <SelectItem value="EMA Cross">📉 EMA Cross</SelectItem>
-                <SelectItem value="BB Mean Reversion">🌐 BB Reversion</SelectItem>
+                {VALID_STRATEGIES.map((s) => (
+                  <SelectItem key={s} value={s}>{s}</SelectItem>
+                ))}
               </SelectContent>
             </Select>
           </div>

@@ -10,6 +10,40 @@ interface TradingViewWidgetProps {
   indicators?: string[];
 }
 
+const TRADINGVIEW_SYMBOL_MAP: Record<string, string> = {
+  BTC: 'BINANCE:BTCUSDT',
+  ETH: 'BINANCE:ETHUSDT',
+  SOL: 'BINANCE:SOLUSDT',
+  BNB: 'BINANCE:BNBUSDT',
+  XRP: 'BINANCE:XRPUSDT',
+  ADA: 'BINANCE:ADAUSDT',
+  DOGE: 'BINANCE:DOGEUSDT',
+  LINK: 'BINANCE:LINKUSDT',
+  AVAX: 'BINANCE:AVAXUSDT',
+  GOLD: 'OANDA:XAUUSD',
+  XAUUSD: 'OANDA:XAUUSD',
+  SILVER: 'OANDA:XAGUSD',
+  XAGUSD: 'OANDA:XAGUSD',
+  OIL: 'TVC:USOIL',
+  USOIL: 'TVC:USOIL',
+};
+
+function toTradingViewSymbol(raw: string): string {
+  const s = (raw || 'FX:EURUSD').trim().toUpperCase();
+  if (s.startsWith('FX:') || s.includes('BINANCE:') || s.includes('OANDA:') || s.includes('TVC:')) {
+    return s;
+  }
+  if (s.startsWith('SOL:')) {
+    const parts = s.split(':');
+    const ticker = (parts[2] || '').replace(/^\$/, '').toUpperCase();
+    return TRADINGVIEW_SYMBOL_MAP[ticker] || 'BINANCE:SOLUSDT';
+  }
+  const clean = s.replace(/=X$/i, '').replace(/=F$/i, '').replace(/-USD$/i, '').replace(/USDT$/i, '').replace('/', '');
+  if (TRADINGVIEW_SYMBOL_MAP[clean]) return TRADINGVIEW_SYMBOL_MAP[clean];
+  if (/^[A-Z]{6}$/.test(clean)) return `FX:${clean}`;
+  return s;
+}
+
 const TradingViewWidget: React.FC<TradingViewWidgetProps> = ({ 
   symbol = "FX:EURUSD", 
   interval = "15",
@@ -18,10 +52,16 @@ const TradingViewWidget: React.FC<TradingViewWidgetProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const widgetRef = useRef<any>(null);
+  const tvSymbol = toTradingViewSymbol(symbol);
+  const tvInterval = interval === '60' ? '60' : interval === '240' ? '240' : interval === 'D' || interval === '1d' ? 'D' : interval;
 
   useEffect(() => {
     const initializeWidget = () => {
-      if (window.TradingView && containerRef.current && !widgetRef.current) {
+      if (window.TradingView && containerRef.current) {
+        // Free tv.js widget has no .chart().setSymbol() API — cleanly recreate on pair/tf/indicator change
+        containerRef.current.innerHTML = '';
+        widgetRef.current = null;
+
         // Map indicators to TradingView studies
         const studies: string[] = [];
         if (indicators) {
@@ -39,8 +79,8 @@ const TradingViewWidget: React.FC<TradingViewWidgetProps> = ({
 
         const widget = new window.TradingView.widget({
           autosize: true,
-          symbol: symbol,
-          interval: interval,
+          symbol: tvSymbol,
+          interval: tvInterval,
           timezone: "Etc/UTC",
           theme: "dark",
           style: "1",
@@ -96,7 +136,7 @@ const TradingViewWidget: React.FC<TradingViewWidgetProps> = ({
                 const paddingLeft = 80;
                 const paddingRight = 120;
                 const chartWidth = 1200 - paddingLeft - paddingRight;
-                const stepX = chartWidth / (numCandles - 1);
+                const stepX = chartWidth / Math.max(1, numCandles - 1);
 
                 // Find min and max close/high/low to scale Y
                 const highs = candles.map(c => c.high);
@@ -378,16 +418,7 @@ const TradingViewWidget: React.FC<TradingViewWidgetProps> = ({
         }
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [indicators?.join(',')]); 
-
-  useEffect(() => {
-      if (widgetRef.current && widgetRef.current.chart) {
-          const chart = widgetRef.current.chart();
-          chart.setSymbol(symbol, () => {
-            chart.setResolution(interval);
-          });
-      }
-  }, [symbol, interval]);
+  }, [tvSymbol, tvInterval, indicators?.join(',')]); 
 
   const rawId = React.useId();
   const widgetId = `tradingview_${rawId.replace(/:/g, '')}`;
