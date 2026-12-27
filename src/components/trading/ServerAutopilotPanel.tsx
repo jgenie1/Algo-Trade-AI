@@ -815,7 +815,11 @@ export default function ServerAutopilotPanel({ compact = false }: { compact?: bo
             Journal Décisions IA &amp; Apprentissage (24/7)
           </span>
           {state.logs.length === 0 ? (
-            <p className="text-xs text-slate-400 py-3">Premier cycle serveur en attente de démarrage...</p>
+            <p className="text-xs text-slate-400 py-3">
+              {state.stats.cyclesCompleted > 0
+                ? `Scan actif (${state.stats.cyclesCompleted} cycles) — en attente d’un signal haute conviction.`
+                : 'Premier cycle serveur en attente de démarrage...'}
+            </p>
           ) : (
             <div className="space-y-1 max-h-40 overflow-y-auto pr-1 font-mono text-[10px]">
               {state.logs.slice(0, 15).map((lg) => (

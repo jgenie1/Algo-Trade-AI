@@ -966,15 +966,21 @@ export async function runAutopilotCycle(opts?: { force?: boolean }): Promise<Ser
     if ((state.enabled || opts?.force) && !circuitTripped && state.positions.length < state.maxConcurrentPositions) {
       const intelSnapshot = await getMarketIntelligenceSnapshot();
       const venues = state.mode === 'REAL' ? await getServerVenueReadiness() : null;
+      const scanNotes: string[] = [];
+      let openedInCycle = 0;
 
       for (const rawPair of state.watchlist) {
         if (state.positions.length >= state.maxConcurrentPositions) break;
         const pair = normalizeMarketPair(rawPair);
-        if (state.positions.some(p => normalizeMarketPair(p.pair) === pair)) continue;
+        if (state.positions.some(p => normalizeMarketPair(p.pair) === pair)) {
+          scanNotes.push(`${pair}: ouvert`);
+          continue;
+        }
 
         const learningProfile = getStrategyLearningProfile(state.strategy, pair, state.telemetry, Date.now());
         if (learningProfile.isOnCooldown) {
           pushLog(state, 'warn', `[APPRENTISSAGE COOLDOWN] ${pair} ignoré : ${learningProfile.cooldownReason}`);
+          scanNotes.push(`${pair}: cooldown`);
           continue;
         }
 
@@ -982,6 +988,7 @@ export async function runAutopilotCycle(opts?: { force?: boolean }): Promise<Ser
         if (marketIntel.eventBlackout) {
           const evNames = marketIntel.blackoutEvents.map(e => `${e.country} ${e.title}`).join(', ');
           pushLog(state, 'info', `[BLACKOUT ÉCO] ${pair} gelé (±30m autour de: ${evNames})`);
+          scanNotes.push(`${pair}: blackout`);
           continue;
         }
 
@@ -990,15 +997,22 @@ export async function runAutopilotCycle(opts?: { force?: boolean }): Promise<Ser
           fetchServerMarketCandles({ pair, timeframe: '60', limit: 60 }),
         ]);
         if (!c15 || c15.candles.length < 30) {
+          scanNotes.push(`${pair}: sans données`);
           continue;
         }
         const lastBarTsMs = c15.candles[c15.candles.length - 1].time * 1000;
-        if (isCryptoPair(pair) && now - lastBarTsMs > 45 * 60 * 1000) {
+        const maxBarAgeMs = isCryptoPair(pair) ? 45 * 60 * 1000 : 90 * 60 * 1000;
+        if (now - lastBarTsMs > maxBarAgeMs) {
+          scanNotes.push(`${pair}: marché fermé`);
           continue;
         }
 
         const sig = evaluateStrategySignal(state.strategy, c15.candles, pair, { marketIntel, learningProfile });
         if (sig.signal === 'NEUTRAL' || sig.conviction < 0.76) {
+          const shortReason = sig.signal !== 'NEUTRAL'
+            ? `${sig.signal} ${(sig.conviction * 100).toFixed(0)}% (<76%)`
+            : (sig.reason || 'NEUTRAL').replace(/Sideways market filtered \(|\)/g, '').slice(0, 28);
+          scanNotes.push(`${pair}: ${shortReason}`);
           continue;
         }
 
@@ -1010,10 +1024,12 @@ export async function runAutopilotCycle(opts?: { force?: boolean }): Promise<Ser
           const h1Ema50 = computeEma(h1Closes, 50);
           if (sig.signal === 'BUY' && h1Last < h1Ema50 && h1Ema20 < h1Ema50) {
             pushLog(state, 'info', `[FILTRE H1] BUY ${pair} filtré (tendance 1h baissière EMA20 < EMA50)`);
+            scanNotes.push(`${pair}: filtre H1`);
             continue;
           }
           if (sig.signal === 'SELL' && h1Last > h1Ema50 && h1Ema20 > h1Ema50) {
             pushLog(state, 'info', `[FILTRE H1] SELL ${pair} filtré (tendance 1h haussière EMA20 > EMA50)`);
+            scanNotes.push(`${pair}: filtre H1`);
             continue;
           }
         }
@@ -1073,6 +1089,7 @@ export async function runAutopilotCycle(opts?: { force?: boolean }): Promise<Ser
             unrealizedPnlPct: 0,
           };
           state.positions.push(pos);
+          openedInCycle += 1;
           pushLog(
             state,
             'trade',
@@ -1181,6 +1198,12 @@ export async function runAutopilotCycle(opts?: { force?: boolean }): Promise<Ser
             pushLog(state, 'warn', `[MODE RÉEL] ${pair} ignoré : aucune passerelle serveur active (configurez BINANCE_API_KEY/SECRET ou MT5_BRIDGE_URL).`);
           }
         }
+      }
+
+      const nextCycle = state.stats.cyclesCompleted + 1;
+      if (openedInCycle === 0 && scanNotes.length > 0 && (opts?.force || state.logs.length === 0 || nextCycle % 10 === 0)) {
+        const fgLabel = intelSnapshot.fearGreed ? ` | F&G ${intelSnapshot.fearGreed.value}` : '';
+        pushLog(state, 'info', `[SCAN #${nextCycle}] ${state.strategy}${fgLabel} | ${scanNotes.join(' • ')}`);
       }
     }
 
