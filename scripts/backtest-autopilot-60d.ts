@@ -3,7 +3,7 @@
  * Fetches REAL historical candles from Binance (data-api.binance.vision) / Yahoo Finance.
  * Zero mock data. Strictly no look-ahead bias.
  * Aligned with the hardened serverAutopilotEngine rules:
- * - Min conviction >= 0.76
+ * - Min conviction >= 0.72
  * - Strict risk-budget cap (1% risk per trade, max 60% notional, max 20% margin)
  * - Conservative intra-bar SL/TP check (SL first when both touched on same candle)
  *
@@ -21,7 +21,7 @@ const WATCHLIST = ['BTC', 'ETH', 'SOL', 'EURUSD', 'USDJPY', 'XAUUSD'];
 const CRYPTO_SET = new Set(['BTC', 'ETH', 'SOL', 'BNB', 'XRP', 'ADA', 'DOGE', 'LINK', 'AVAX']);
 const STARTING_EQUITY = 10000;
 const RISK_PCT = 1.0;
-const MIN_CONVICTION = 0.76;
+const MIN_CONVICTION = 0.72;
 const ROUNDTRIP_FEE_PCT = 0.0005;
 
 function computeEma(values: number[], period: number): number {

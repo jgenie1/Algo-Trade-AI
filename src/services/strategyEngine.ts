@@ -234,6 +234,7 @@ export function evaluateStrategySignal(
   let rawSignal: SignalType = 'NEUTRAL';
   let conviction = 0.5;
   let reason = 'Market consolidation';
+  let isCrossoverSignal = false;
 
   switch (strategyName) {
     case 'EMA Cross': {
@@ -249,24 +250,26 @@ export function evaluateStrategySignal(
 
       const bullishCross = fastPrev <= slowPrev && fastNow > slowNow;
       const bearishCross = fastPrev >= slowPrev && fastNow < slowNow;
-      const bullishTrend = fastNow > slowNow && currentPrice > slowNow && currentRsi >= 45 && currentRsi <= 66 && currentAdx >= 22;
-      const bearishTrend = fastNow < slowNow && currentPrice < slowNow && currentRsi <= 55 && currentRsi >= 34 && currentAdx >= 22;
+      const bullishTrend = fastNow > slowNow && currentPrice > fastNow && currentRsi >= 48 && currentRsi <= 64 && currentAdx >= 25;
+      const bearishTrend = fastNow < slowNow && currentPrice < fastNow && currentRsi <= 52 && currentRsi >= 36 && currentAdx >= 25;
 
       if (bullishCross && currentPrice >= ema50 * 0.998 && currentRsi >= 45 && currentRsi <= 70 && notOverextendedLong) {
         rawSignal = 'BUY';
-        conviction = 0.80;
+        conviction = 0.82;
+        isCrossoverSignal = true;
         reason = `Croisement haussier EMA 9/21 confirmé (RSI ${currentRsi.toFixed(1)}, ADX ${currentAdx.toFixed(0)})`;
       } else if (bearishCross && currentPrice <= ema50 * 1.002 && currentRsi <= 55 && currentRsi >= 30 && notOverextendedShort) {
         rawSignal = 'SELL';
-        conviction = 0.80;
+        conviction = 0.82;
+        isCrossoverSignal = true;
         reason = `Croisement baissier EMA 9/21 confirmé (RSI ${currentRsi.toFixed(1)}, ADX ${currentAdx.toFixed(0)})`;
-      } else if (bullishTrend && currentPrice >= ema50 && notOverextendedLong) {
+      } else if (bullishTrend && currentPrice >= ema50 && ema50 >= ema200 && notOverextendedLong) {
         rawSignal = 'BUY';
-        conviction = 0.68;
+        conviction = 0.74;
         reason = `Continuation haussière EMA 9>21 (RSI ${currentRsi.toFixed(1)}, ADX ${currentAdx.toFixed(0)})`;
-      } else if (bearishTrend && currentPrice <= ema50 && notOverextendedShort) {
+      } else if (bearishTrend && currentPrice <= ema50 && ema50 <= ema200 && notOverextendedShort) {
         rawSignal = 'SELL';
-        conviction = 0.68;
+        conviction = 0.74;
         reason = `Continuation baissière EMA 9<21 (RSI ${currentRsi.toFixed(1)}, ADX ${currentAdx.toFixed(0)})`;
       }
       break;
@@ -300,10 +303,12 @@ export function evaluateStrategySignal(
         if (histCurr > 0 && histPrev <= 0 && notOverextendedLong) {
           rawSignal = 'BUY';
           conviction = 0.82;
+          isCrossoverSignal = true;
           reason = 'Bullish MACD centerline histogram expansion';
         } else if (histCurr < 0 && histPrev >= 0 && notOverextendedShort) {
           rawSignal = 'SELL';
           conviction = 0.82;
+          isCrossoverSignal = true;
           reason = 'Bearish MACD centerline histogram breakdown';
         }
       }
@@ -375,11 +380,12 @@ export function evaluateStrategySignal(
 
   // --- F14 REGIME FILTERS ---
 
-  // 1. Low Momentum Gate: Flat sideways markets with low ADX (< 20) are filtered to NEUTRAL
-  if (currentAdx < 20 || (candles.length >= 20 && Math.abs(candles[candles.length - 1].close - candles[candles.length - 20].close) / currentPrice < 0.0005)) {
+  // 1. Low Momentum Gate: Flat sideways markets with low ADX are filtered to NEUTRAL
+  const minAdx = isCrossoverSignal ? 15 : 20;
+  if (currentAdx < minAdx || (candles.length >= 20 && Math.abs(candles[candles.length - 1].close - candles[candles.length - 20].close) / currentPrice < 0.0005)) {
     rawSignal = 'NEUTRAL';
     conviction = Math.min(conviction, 0.3);
-    reason = `Sideways market filtered (ADX: ${currentAdx.toFixed(1)} < 20)`;
+    reason = `Sideways market filtered (ADX: ${currentAdx.toFixed(1)} < ${minAdx})`;
   }
 
   // 2. Macro EMA 200 Directional Bias Filter (Strict Institutional Rule)
@@ -418,10 +424,10 @@ export function evaluateStrategySignal(
 
     if (isCrypto && intel.fearGreed && rawSignal !== 'NEUTRAL') {
       if (rawSignal === 'SELL' && intel.fearGreed.value <= 18) {
-        conviction = Math.max(0.45, conviction - 0.1);
+        conviction = Math.max(0.45, Number((conviction - 0.04).toFixed(2)));
         reason = `${reason} • Fear&Greed Extrême (${intel.fearGreed.value})`;
       } else if (rawSignal === 'BUY' && intel.fearGreed.value >= 82) {
-        conviction = Math.max(0.45, conviction - 0.1);
+        conviction = Math.max(0.45, Number((conviction - 0.04).toFixed(2)));
         reason = `${reason} • Greed Extrême (${intel.fearGreed.value})`;
       }
     }

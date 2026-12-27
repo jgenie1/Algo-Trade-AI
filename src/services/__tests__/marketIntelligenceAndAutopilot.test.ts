@@ -12,7 +12,7 @@ import {
   importAutopilotBackup,
   type ServerPosition,
 } from '../serverAutopilotEngine';
-import { evaluateStrategySignal } from '../strategyEngine';
+import { calculateVolatilityPositionSize, evaluateStrategySignal } from '../strategyEngine';
 
 function makeTrendingCandles(count = 60, start = 100, step = 0.4) {
   const baseTs = Math.floor(Date.now() / 1000) - count * 900;
@@ -231,6 +231,42 @@ async function runTests() {
   assert.equal(realAttemptImport.state.demoBalance, 12345.67);
   assert.deepEqual(realAttemptImport.state.watchlist, ['BTC', 'XAUUSD']);
   console.log('✅ Export / Import JSON validé (rejet malformé + forçage DEMO sécurisé).');
+
+  console.log('\n--- TEST 7: Extreme Fear (F&G 16) no-deadlock + EMA continuation + USD margin conversion ---');
+  const extremeFearSnap: MarketIntelligenceSnapshot = {
+    ...snap,
+    fearGreed: { value: 16, classification: 'Extreme Fear', updatedAt: now },
+    upcomingHighImpactEvents: [],
+    headlines: [],
+  };
+  const btcFearIntel = evaluateSymbolIntelligence('BTC', extremeFearSnap, now);
+  assert.ok(btcFearIntel.sentimentScore > -18, `F&G 16 with neutral headlines must stay NEUTRAL (got ${btcFearIntel.sentimentScore})`);
+  const emaFearSig = evaluateStrategySignal('EMA Cross', candles, 'BTCUSDT', { marketIntel: btcFearIntel });
+  if (emaFearSig.signal !== 'NEUTRAL') {
+    assert.ok(emaFearSig.conviction >= 0.72, `EMA Cross signal under F&G 16 must clear 0.72 gate (got ${emaFearSig.conviction})`);
+  }
+
+  // Verify real BTC/EURUSD USD margin conversion (never $0.02 unit-as-USD bug)
+  const btcUnits = calculateVolatilityPositionSize({
+    accountCapital: 1000,
+    riskPercentage: 0.015,
+    entryPrice: 50000,
+    stopLossPrice: 49250,
+    assetClass: 'CRYPTO',
+  });
+  const btcMarginUsd = Math.min(250, Math.max(10, (btcUnits * 50000) / 10));
+  assert.ok(btcMarginUsd >= 25, `BTC USD margin must be >= $25 (got ${btcMarginUsd})`);
+
+  const eurLots = calculateVolatilityPositionSize({
+    accountCapital: 1000,
+    riskPercentage: 0.015,
+    entryPrice: 1.08,
+    stopLossPrice: 1.074,
+    assetClass: 'FOREX',
+  });
+  const eurMarginUsd = Math.min(250, Math.max(10, (eurLots * 100_000) / 10));
+  assert.ok(eurMarginUsd >= 25, `EURUSD USD margin must be >= $25 (got ${eurMarginUsd})`);
+  console.log(`✅ F&G 16 non-bloquant (score=${btcFearIntel.sentimentScore}), marges USD valides (BTC=$${btcMarginUsd.toFixed(2)}, EURUSD=$${eurMarginUsd.toFixed(2)}).`);
 
   console.log('\n🎉 TOUS LES TESTS D’INTELLIGENCE SECTORIELLE & AUTOPILOT 24/7 ONT RÉUSSI !');
 }

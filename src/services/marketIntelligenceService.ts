@@ -342,8 +342,8 @@ export function evaluateSymbolIntelligence(
 
   // Mildly incorporate Crypto Fear & Greed index into crypto sentiment
   if (isCrypto && snapshot.fearGreed) {
-    const fgCentered = (snapshot.fearGreed.value - 50) * 1.2; // -60 to +60
-    sentimentScore = totalWeight > 0 ? sentimentScore * 0.75 + fgCentered * 0.25 : fgCentered * 0.5;
+    const fgCentered = (snapshot.fearGreed.value - 50) * 0.8; // -40 to +40
+    sentimentScore = totalWeight > 0 ? sentimentScore * 0.8 + fgCentered * 0.2 : fgCentered * 0.35;
   }
   sentimentScore = Math.round(Math.max(-100, Math.min(100, sentimentScore)));
 

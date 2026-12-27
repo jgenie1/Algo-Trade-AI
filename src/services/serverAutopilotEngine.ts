@@ -1008,9 +1008,9 @@ export async function runAutopilotCycle(opts?: { force?: boolean }): Promise<Ser
         }
 
         const sig = evaluateStrategySignal(state.strategy, c15.candles, pair, { marketIntel, learningProfile });
-        if (sig.signal === 'NEUTRAL' || sig.conviction < 0.76) {
+        if (sig.signal === 'NEUTRAL' || sig.conviction < 0.72) {
           const shortReason = sig.signal !== 'NEUTRAL'
-            ? `${sig.signal} ${(sig.conviction * 100).toFixed(0)}% (<76%)`
+            ? `${sig.signal} ${(sig.conviction * 100).toFixed(0)}% (<72%)`
             : (sig.reason || 'NEUTRAL').replace(/Sideways market filtered \(|\)/g, '').slice(0, 28);
           scanNotes.push(`${pair}: ${shortReason}`);
           continue;

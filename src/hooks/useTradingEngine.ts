@@ -1015,19 +1015,14 @@ export function useTradingEngine() {
                   setBots(prev => prev.map(item => item.id === bot.id ? { ...item, capital: 1000 } : item));
                 }
                 const allocatable = Math.max(0, balanceRef.current - (reserveVaultRef.current || 0));
-                const dynamicSizing = calculateVolatilityPositionSize({
-                  accountCapital: effectiveBotCapital,
-                  riskPercentage: 0.015,
-                  entryPrice: matchingCoin.priceSol || 0.0001,
-                  stopLossPrice: (matchingCoin.priceSol || 0.0001) * 0.98,
-                  assetClass: 'CRYPTO'
-                }) || (effectiveBotCapital * 0.25);
+                const maxPumpMargin = Math.max(25, effectiveBotCapital * 0.25);
+                const dynamicSizing = effectiveBotCapital * 0.20;
                 const minRequiredDemo = Math.max(2, Math.min(25, dynamicSizing));
                 if (allocatable < minRequiredDemo) {
                   addBotLogRef.current(bot.id, bot.strategy, `Signal ${signal} sur $${matchingCoin.symbol} REJETÉ : Solde allocable insuffisant ($${allocatable.toFixed(2)} disponible, minimum requis : $${minRequiredDemo.toFixed(2)}, Coffre-Fort protégé : $${(reserveVaultRef.current || 0).toFixed(2)}).`, 'error');
                   continue;
                 }
-                const targetCapital = dynamicSizing * (isWinningPatternMatch ? 1.20 : 1.0);
+                const targetCapital = Math.min(maxPumpMargin, dynamicSizing * (isWinningPatternMatch ? 1.20 : 1.0));
                 posTradeAmount = parseFloat(Math.min(targetCapital, allocatable).toFixed(2));
                 if (posTradeAmount < minRequiredDemo) {
                   addBotLogRef.current(bot.id, bot.strategy, `Signal ${signal} sur $${matchingCoin.symbol} REJETÉ : Montant trop faible ($${posTradeAmount.toFixed(2)}).`, 'error');
@@ -1202,8 +1197,23 @@ export function useTradingEngine() {
                 continue;
               }
 
-              const fetchedCandles = await fetchLiveMarketData(currentPair, bot.timeframe || '15');
+              let fetchedCandles;
+              try {
+                fetchedCandles = await fetchLiveMarketData(currentPair, bot.timeframe || '15');
+              } catch {
+                // Skip unavailable pair without aborting the rest of the watchlist
+                continue;
+              }
               if (!fetchedCandles || fetchedCandles.length < 15) continue;
+
+              // Guard against stale weekend/closed-market bars
+              const lastBarRawTime = Number(fetchedCandles[fetchedCandles.length - 1]?.time || 0);
+              const lastBarMs = lastBarRawTime > 1e12 ? lastBarRawTime : lastBarRawTime * 1000;
+              if (lastBarMs > 0) {
+                const isPairCrypto = !currentPair.startsWith('FX:') && !['GOLD', 'SILVER', 'OIL', 'XAUUSD'].includes(pairSymbol);
+                const maxBarAgeMs = isPairCrypto ? 45 * 60 * 1000 : 90 * 60 * 1000;
+                if (Date.now() - lastBarMs > maxBarAgeMs) continue;
+              }
               
               const indicators = calculateIndicators(fetchedCandles, ['RSI', 'EMA', 'MACD', 'Bollinger Bands', 'Candlestick Patterns', 'SuperTrend', 'VWAP', 'ATR', 'ADX', 'MT5']) || {};
               const rsiValues = indicators.rsi || [];
@@ -1735,40 +1745,51 @@ export function useTradingEngine() {
                 const cleanPair = currentPair.replace('FX:', '').replace('-USD', '').replace('=', '').replace('SOL:', '');
                 const isRealMode = (bot.mode || tradingModeRef.current) === 'REAL';
                 const learningBooster = isWinningPatternMatch ? 1.25 : 1.0;
+                const isCryptoPair = !!SOLANA_TOKEN_MINTS[pairSymbol];
+                const isForexOrMetalPair = currentPair.startsWith('FX:') || ['GOLD', 'SILVER', 'OIL', 'XAUUSD'].includes(pairSymbol);
+                const masterKey = isRealMode ? getSessionSolanaPrivateKey() : null;
+                const useMt5Real = isRealMode && isForexOrMetalPair && mt5LiveReadyRef.current;
+                const useBinanceReal = isRealMode && isCryptoPair && (!masterKey || signal === 'SELL') && hasConfiguredBinanceKeys() && !!normalizeBinanceSpotSymbol(cleanPair);
+                const useJupiterReal = isRealMode && isCryptoPair && signal === 'BUY' && !useBinanceReal;
                 let calculatedTradeAmt = 0;
 
                 if (isRealMode) {
-                  const adaptiveSymbolMult = getSymbolAdaptiveMultiplier(cleanPair);
-                  const convictionMult = ((bot.strategy === 'AI Autopilot (Machine à Cash)' && aiConfidenceScore >= 35) ? 1.2 : 1.0) * learningBooster * adaptiveSymbolMult;
-                  const dynamicRealSize = calculateVolatilityPositionSize({
-                    accountCapital: bot.capital,
-                    riskPercentage: 0.015,
-                    entryPrice: lastClose || 100,
-                    stopLossPrice: (lastClose || 100) * 0.985,
-                    assetClass: 'CRYPTO'
-                  }) || (bot.capital * 0.25);
-                  calculatedTradeAmt = parseFloat((dynamicRealSize * convictionMult).toFixed(4));
-                  const availableTradeBal = Math.max(0, (solanaBalanceRef.current ?? 0) - (reserveVaultSolRef.current ?? 0));
+                  if (useMt5Real) {
+                    calculatedTradeAmt = Math.max(10, Number((bot.capital || 100).toFixed(2)));
+                  } else if (useBinanceReal) {
+                    if (signal === 'SELL') {
+                      addBotLogRef.current(bot.id, bot.strategy, `[BINANCE SPOT] Signal SELL sur ${cleanPair} ignoré (Binance Spot ne supporte pas la vente à découvert sans position ouverte).`, 'info');
+                      continue;
+                    }
+                    calculatedTradeAmt = Math.max(10, Number((bot.capital || 50).toFixed(2)));
+                  } else if (useJupiterReal) {
+                    const adaptiveSymbolMult = getSymbolAdaptiveMultiplier(cleanPair);
+                    const convictionMult = ((bot.strategy === 'AI Autopilot (Machine à Cash)' && aiConfidenceScore >= 35) ? 1.2 : 1.0) * learningBooster * adaptiveSymbolMult;
+                    const availableTradeBal = Math.max(0, (solanaBalanceRef.current ?? 0) - (reserveVaultSolRef.current ?? 0));
 
-                  const minMarginSetting = typeof window !== 'undefined'
-                    ? parseFloat(localStorage.getItem('settings_min_margin_sol') || '0.001')
-                    : 0.001;
-                  const effectiveMinMargin = isNaN(minMarginSetting) || minMarginSetting <= 0 ? 0.001 : minMarginSetting;
+                    const minMarginSetting = typeof window !== 'undefined'
+                      ? parseFloat(localStorage.getItem('settings_min_margin_sol') || '0.001')
+                      : 0.001;
+                    const effectiveMinMargin = isNaN(minMarginSetting) || minMarginSetting <= 0 ? 0.001 : minMarginSetting;
 
-                  if (availableTradeBal < effectiveMinMargin) {
-                    addBotLogRef.current(bot.id, bot.strategy, `Signal ${signal} sur ${cleanPair} REJETÉ : Solde du portefeuille Solana insuffisant (${availableTradeBal.toFixed(4)} SOL disponible, minimum requis: ${effectiveMinMargin.toFixed(4)} SOL).`, 'error');
-                    continue;
-                  }
-                  
-                  const reserveForGas = Math.max(0.002, (bot.priorityFee || 0.001) * 2);
-                  const maxAffordable = Math.max(0, availableTradeBal - reserveForGas);
-                  if (maxAffordable < effectiveMinMargin) {
-                    addBotLogRef.current(bot.id, bot.strategy, `Signal ${signal} sur ${cleanPair} REJETÉ : Solde net disponible après réserve de gaz (${maxAffordable.toFixed(4)} SOL) inférieur au minimum requis (${effectiveMinMargin.toFixed(4)} SOL, ${reserveForGas.toFixed(4)} SOL protégés pour les frais de gaz).`, 'info');
-                    continue;
-                  }
-                  calculatedTradeAmt = Math.min(calculatedTradeAmt > 0 ? calculatedTradeAmt : maxAffordable, maxAffordable);
-                  if (calculatedTradeAmt > availableTradeBal) {
-                    addBotLogRef.current(bot.id, bot.strategy, `Signal ${signal} sur ${cleanPair} REJETÉ : Marge requise (${calculatedTradeAmt.toFixed(4)} SOL) supérieure au solde disponible (${availableTradeBal.toFixed(4)} SOL).`, 'error');
+                    if (availableTradeBal < effectiveMinMargin) {
+                      addBotLogRef.current(bot.id, bot.strategy, `Signal ${signal} sur ${cleanPair} REJETÉ : Solde du portefeuille Solana insuffisant (${availableTradeBal.toFixed(4)} SOL disponible, minimum requis: ${effectiveMinMargin.toFixed(4)} SOL).`, 'error');
+                      continue;
+                    }
+
+                    const reserveForGas = Math.max(0.002, (bot.priorityFee || 0.001) * 2);
+                    const maxAffordable = Math.max(0, availableTradeBal - reserveForGas);
+                    if (maxAffordable < effectiveMinMargin) {
+                      addBotLogRef.current(bot.id, bot.strategy, `Signal ${signal} sur ${cleanPair} REJETÉ : Solde net disponible après réserve de gaz (${maxAffordable.toFixed(4)} SOL) inférieur au minimum requis (${effectiveMinMargin.toFixed(4)} SOL, ${reserveForGas.toFixed(4)} SOL protégés pour les frais de gaz).`, 'info');
+                      continue;
+                    }
+                    const baseSol = Math.max(effectiveMinMargin, (bot.capital > 0 ? bot.capital : maxAffordable) * 0.25) * convictionMult;
+                    calculatedTradeAmt = parseFloat(Math.min(baseSol, maxAffordable).toFixed(4));
+                    if (calculatedTradeAmt > availableTradeBal) {
+                      addBotLogRef.current(bot.id, bot.strategy, `Signal ${signal} sur ${cleanPair} REJETÉ : Marge requise (${calculatedTradeAmt.toFixed(4)} SOL) supérieure au solde disponible (${availableTradeBal.toFixed(4)} SOL).`, 'error');
+                      continue;
+                    }
+                  } else {
                     continue;
                   }
                 } else {
@@ -1778,22 +1799,38 @@ export function useTradingEngine() {
                   }
                   const allocatable = Math.max(0, balanceRef.current - (reserveVaultRef.current || 0));
                   const adaptiveDemoMult = getSymbolAdaptiveMultiplier(cleanPair);
-                  const dynamicDemoSize = (calculateVolatilityPositionSize({
+                  const isDemoForexOrMetal = currentPair.startsWith('FX:') || ['GOLD', 'SILVER', 'OIL', 'XAUUSD'].includes(pairSymbol);
+                  const demoAssetClass: 'CRYPTO' | 'FOREX' | 'COMMODITY' =
+                    ['GOLD', 'SILVER', 'OIL', 'XAUUSD'].some(m => cleanPair.includes(m))
+                      ? 'COMMODITY'
+                      : isDemoForexOrMetal
+                        ? 'FOREX'
+                        : 'CRYPTO';
+                  const demoLeverage = bot.strategy === 'AI Autopilot (Machine à Cash)'
+                    ? (bot.riskProfile === 'CONSERVATIVE' ? 5 : bot.riskProfile === 'AGGRESSIVE' ? 20 : 10)
+                    : 10;
+                  const unitSize = calculateVolatilityPositionSize({
                     accountCapital: effectiveBotCapital,
                     riskPercentage: 0.015,
                     entryPrice: lastClose || 100,
                     stopLossPrice: (lastClose || 100) * 0.985,
-                    assetClass: cleanPair.includes('EUR') ? 'FOREX' : cleanPair.includes('GOLD') ? 'COMMODITY' : 'CRYPTO'
-                  }) || (effectiveBotCapital * 0.25)) * adaptiveDemoMult;
+                    assetClass: demoAssetClass,
+                    atr: lastAtr > 0 ? lastAtr : undefined,
+                  });
+                  const rawNotionalUsd = demoAssetClass === 'FOREX'
+                    ? unitSize * 100_000
+                    : unitSize * (lastClose || 100);
+                  const maxBotMargin = Math.max(25, effectiveBotCapital * 0.25);
+                  const dynamicDemoSize = (rawNotionalUsd > 0
+                    ? Math.min(maxBotMargin, Math.max(10, rawNotionalUsd / demoLeverage))
+                    : (effectiveBotCapital * 0.20)) * adaptiveDemoMult;
                   const minRequiredDemo = Math.max(2, Math.min(25, dynamicDemoSize));
                   if (allocatable < minRequiredDemo) {
                     addBotLogRef.current(bot.id, bot.strategy, `Signal ${signal} sur ${cleanPair} REJETÉ : Solde allocable insuffisant ($${allocatable.toFixed(2)} disponible, minimum requis : $${minRequiredDemo.toFixed(2)}, Coffre-Fort protégé : $${(reserveVaultRef.current || 0).toFixed(2)}).`, 'error');
                     continue;
                   }
-                  // En Démo : dimensionnement adaptatif basé sur ATR / volatilité avec réserves DCA
-                  const adaptiveSymbolMult = getSymbolAdaptiveMultiplier(cleanPair);
-                  const convictionMult = ((bot.strategy === 'AI Autopilot (Machine à Cash)' && aiConfidenceScore >= 35) ? 1.2 : 1.0) * learningBooster * adaptiveSymbolMult;
-                  const baseTradeAmt = dynamicDemoSize * convictionMult;
+                  const convictionMult = ((bot.strategy === 'AI Autopilot (Machine à Cash)' && aiConfidenceScore >= 35) ? 1.2 : 1.0) * learningBooster;
+                  const baseTradeAmt = Math.min(maxBotMargin * 1.25, dynamicDemoSize * convictionMult);
                   calculatedTradeAmt = parseFloat(Math.min(baseTradeAmt, allocatable).toFixed(2));
                   if (calculatedTradeAmt < minRequiredDemo) {
                     addBotLogRef.current(bot.id, bot.strategy, `Signal ${signal} sur ${cleanPair} REJETÉ : Montant disponible insuffisant ($${calculatedTradeAmt.toFixed(2)}).`, 'error');
@@ -1859,13 +1896,8 @@ export function useTradingEngine() {
                   mode: (isRealMode ? 'REAL' : 'DEMO') as 'DEMO' | 'REAL'
                 };
 
-                // Determine if this pair has a Solana on-chain token (crypto) or is Forex (virtual only)
-                const isCryptoPair = !!SOLANA_TOKEN_MINTS[pairSymbol];
-
-                if (isRealMode && isCryptoPair && signal === 'BUY') {
+                if (useJupiterReal) {
                   // Execute real on-chain Jupiter swap directly from the connected main wallet
-                  const masterKey = getSessionSolanaPrivateKey();
-
                   if (!masterKey) {
                     addBotLogRef.current(
                       bot.id,
@@ -1920,7 +1952,7 @@ export function useTradingEngine() {
                   }).finally(() => {
                     inFlightBotsRef.current[bot.id] = false;
                   });
-                } else if (isRealMode && isForexOrMetal && mt5LiveReadyRef.current) {
+                } else if (useMt5Real) {
                   // Execute REAL order through live MT5 bridge (/api/mt5) — strictly fail-closed if simulated or rejected
                   const mt5Lots = Math.max(0.01, Number(((bot.capital || 100) / 1000).toFixed(2)));
                   addBotLogRef.current(bot.id, bot.strategy, `[MT5 RÉEL] Envoi ordre ${signal} ${cleanPair} (${mt5Lots} lots) vers MT5 Bridge...`, 'info');
@@ -1947,7 +1979,7 @@ export function useTradingEngine() {
                   }).finally(() => {
                     inFlightBotsRef.current[bot.id] = false;
                   });
-                } else if (isRealMode && isCryptoPair && hasConfiguredBinanceKeys() && normalizeBinanceSpotSymbol(cleanPair)) {
+                } else if (useBinanceReal) {
                   // Execute REAL order through Binance Spot (/api/binance) when Binance API keys are configured
                   const quoteAmt = Math.max(10, Number((bot.capital || 50).toFixed(2)));
                   addBotLogRef.current(bot.id, bot.strategy, `[BINANCE RÉEL] Envoi ordre Spot ${signal} ${cleanPair} (${quoteAmt} USDT)...`, 'info');
