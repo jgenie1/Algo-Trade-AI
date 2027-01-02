@@ -14,6 +14,7 @@ interface PortfolioStatsHeaderProps {
   reserveVault: number;
   equity: number;
   activePositions: any[];
+  serverPositions?: Array<{ venue?: string }>;
   solanaBalance: number | null;
   evmBalance: number | null;
   walletChain: 'Solana' | 'BSC' | 'Ethereum' | null;
@@ -29,6 +30,7 @@ export default function PortfolioStatsHeader({
   reserveVault,
   equity,
   activePositions,
+  serverPositions = [],
   solanaBalance,
   evmBalance,
   walletChain,
@@ -75,9 +77,13 @@ export default function PortfolioStatsHeader({
 
   const safeActivePositions = Array.isArray(activePositions) ? activePositions : [];
 
+  const safeServerPositions = Array.isArray(serverPositions) ? serverPositions : [];
+  const demoServerPositionsCount = safeServerPositions.filter(
+    (p) => p && (!p.venue || p.venue === 'DEMO')
+  ).length;
   const demoPositionsCount = safeActivePositions.filter(
     (p) => !isRealOnChainPosition(p)
-  ).length;
+  ).length + demoServerPositionsCount;
 
   const realPositions = safeActivePositions.filter(
     (p) => isRealOnChainPosition(p)

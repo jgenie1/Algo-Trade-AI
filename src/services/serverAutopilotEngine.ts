@@ -386,6 +386,21 @@ export async function hydrateAutopilotFromCloudOnce(): Promise<boolean> {
   }
 }
 
+function dedupeServerPositions(positions: ServerPosition[]): ServerPosition[] {
+  const seen = new Set<string>();
+  const out: ServerPosition[] = [];
+  for (const p of positions) {
+    if (!p || typeof p.id !== 'string' || typeof p.pair !== 'string') continue;
+    const modeKey = p.venue === 'DEMO' ? 'DEMO' : 'REAL';
+    const key = `${modeKey}:${normalizeMarketPair(p.pair)}`;
+    if (seen.has(key) || seen.has(`id:${p.id}`)) continue;
+    seen.add(key);
+    seen.add(`id:${p.id}`);
+    out.push(p);
+  }
+  return out;
+}
+
 function loadState(): ServerAutopilotState {
   if (g.__algotradeAutopilotState) {
     return g.__algotradeAutopilotState;
@@ -402,7 +417,7 @@ function loadState(): ServerAutopilotState {
           ...def,
           ...parsed,
           watchlist: Array.isArray(parsed.watchlist) && parsed.watchlist.length > 0 ? parsed.watchlist : def.watchlist,
-          positions: Array.isArray(parsed.positions) ? parsed.positions : [],
+          positions: Array.isArray(parsed.positions) ? dedupeServerPositions(parsed.positions) : [],
           closedTrades: Array.isArray(parsed.closedTrades) ? parsed.closedTrades : [],
           telemetry: Array.isArray(parsed.telemetry) ? parsed.telemetry : [],
           logs: Array.isArray(parsed.logs) ? parsed.logs : [],
@@ -888,6 +903,7 @@ export async function runAutopilotCycle(opts?: { force?: boolean }): Promise<Ser
   const now = Date.now();
 
   try {
+    state.positions = dedupeServerPositions(state.positions);
     // Reset daily PnL tracker at UTC midnight
     const todayKey = getUtcDateKey(now);
     if (state.stats.dailyDate !== todayKey) {
@@ -1361,7 +1377,7 @@ export function importAutopilotBackup(raw: unknown): { success: boolean; state: 
     riskPerTradePct: Math.max(0.25, Math.min(3.0, Number(candidate.riskPerTradePct ?? def.riskPerTradePct) || def.riskPerTradePct)),
     maxConcurrentPositions: Math.max(1, Math.min(6, Math.round(Number(candidate.maxConcurrentPositions ?? def.maxConcurrentPositions) || def.maxConcurrentPositions))),
     dailyLossLimitPct: Math.max(1.0, Math.min(15.0, Number(candidate.dailyLossLimitPct ?? def.dailyLossLimitPct) || def.dailyLossLimitPct)),
-    positions: Array.isArray(candidate.positions) ? candidate.positions.filter((p: any) => p && typeof p.id === 'string' && typeof p.pair === 'string') : [],
+    positions: Array.isArray(candidate.positions) ? dedupeServerPositions(candidate.positions) : [],
     closedTrades: candidate.closedTrades.filter((t: any) => t && typeof t.id === 'string' && typeof t.pair === 'string').slice(0, 200),
     telemetry: candidate.telemetry.filter((ev: any) => ev && typeof ev.symbol === 'string' && typeof ev.type === 'string').slice(0, 200),
     logs: Array.isArray(candidate.logs) ? candidate.logs.filter((l: any) => l && typeof l.message === 'string').slice(0, 120) : [],

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { getPairKey, pairsMatch } from '../../lib/symbolUtils';
 import { getStrategyLearningProfile, type TradeTelemetryEvent } from '../aiClosedLoopLearningService';
 import {
   evaluateSymbolIntelligence,
@@ -267,6 +268,35 @@ async function runTests() {
   const eurMarginUsd = Math.min(250, Math.max(10, (eurLots * 100_000) / 10));
   assert.ok(eurMarginUsd >= 25, `EURUSD USD margin must be >= $25 (got ${eurMarginUsd})`);
   console.log(`✅ F&G 16 non-bloquant (score=${btcFearIntel.sentimentScore}), marges USD valides (BTC=$${btcMarginUsd.toFixed(2)}, EURUSD=$${eurMarginUsd.toFixed(2)}).`);
+
+  console.log('\n--- TEST 8: Anti-crossover canonical keys & server position deduplication ---');
+  assert.equal(getPairKey('BTC'), 'BTC');
+  assert.equal(getPairKey('BTCUSDT'), 'BTC');
+  assert.equal(getPairKey('BTC-USD'), 'BTC');
+  assert.equal(getPairKey('BTCUSD'), 'BTC');
+  assert.equal(pairsMatch('FX:EURUSD', 'EURUSD'), true);
+  assert.equal(pairsMatch('EUR/USD', 'EURUSD=X'), true);
+  assert.equal(pairsMatch('GOLD', 'XAUUSD'), true);
+  assert.equal(pairsMatch('BTC', 'ETH'), false);
+
+  const dupBackup = importAutopilotBackup({
+    version: 1,
+    state: {
+      ...exported.state,
+      mode: 'DEMO',
+      demoBalance: 10000,
+      watchlist: ['BTC', 'ETH'],
+      positions: [
+        { ...pos, id: 'dup_1', pair: 'BTC', venue: 'DEMO' },
+        { ...pos, id: 'dup_2', pair: 'BTCUSDT', venue: 'DEMO' },
+        { ...pos, id: 'uniq_eth', pair: 'ETH', venue: 'DEMO' },
+      ],
+    },
+  });
+  assert.equal(dupBackup.success, true);
+  assert.equal(dupBackup.state.positions.length, 2, 'Duplicate BTC/BTCUSDT server positions must be deduplicated');
+  assert.deepEqual(dupBackup.state.positions.map((p) => p.id), ['dup_1', 'uniq_eth']);
+  console.log('✅ Anti-croisement canonique & déduplication serveur validés.');
 
   console.log('\n🎉 TOUS LES TESTS D’INTELLIGENCE SECTORIELLE & AUTOPILOT 24/7 ONT RÉUSSI !');
 }

@@ -43,13 +43,42 @@ export function canonicalizePair(pair: string): string {
   }
 
   // Commodities
-  if (trimmed === 'GC=F' || trimmed === 'GOLD') return 'GOLD';
-  if (trimmed === 'SI=F' || trimmed === 'SILVER') return 'SILVER';
-  if (trimmed === 'CL=F' || trimmed === 'OIL') return 'OIL';
+  if (trimmed === 'GC=F' || trimmed === 'GOLD' || trimmed === 'XAUUSD' || trimmed === 'XAU/USD') return 'GOLD';
+  if (trimmed === 'SI=F' || trimmed === 'SILVER' || trimmed === 'XAGUSD' || trimmed === 'XAG/USD') return 'SILVER';
+  if (trimmed === 'CL=F' || trimmed === 'OIL' || trimmed === 'WTI' || trimmed === 'USOIL') return 'OIL';
 
   // Crypto Pairs
   const clean = cleanSymbol(trimmed);
   return clean || trimmed;
+}
+
+/**
+ * Returns a strict uppercase canonical key for cross-engine deduplication
+ * (matches BTC === BTCUSDT === BTC-USD, FX:EURUSD === EURUSD === EUR/USD, GOLD === XAUUSD, etc.).
+ */
+export function getPairKey(pair: string): string {
+  if (!pair) return '';
+  const trimmed = pair.trim().toUpperCase();
+  if (trimmed.startsWith('SOL:')) {
+    const parts = trimmed.split(':');
+    return `SOL:${parts[1] || parts[2] || trimmed}`;
+  }
+  const normalized = trimmed.replace(/^FX:/, '').replace(/=X$/, '').replace(/=F$/, '').replace(/\//g, '').replace(/-USD$/, '');
+  if (normalized === 'XAUUSD' || normalized === 'XAU' || normalized === 'GC' || normalized === 'GOLD') return 'GOLD';
+  if (normalized === 'XAGUSD' || normalized === 'XAG' || normalized === 'SI' || normalized === 'SILVER') return 'SILVER';
+  if (normalized === 'CL' || normalized === 'WTI' || normalized === 'USOIL' || normalized === 'OIL') return 'OIL';
+  if (normalized.endsWith('USDT') && normalized.length > 4) return normalized.slice(0, -4);
+  if (/^(EUR|GBP|USD|JPY|AUD|CAD|CHF|NZD){2}$/.test(normalized)) return `FX:${normalized}`;
+  if (normalized.endsWith('USD') && normalized.length > 3 && ['BTC', 'ETH', 'SOL', 'BNB', 'XRP', 'ADA', 'DOGE', 'LINK', 'AVAX'].includes(normalized.slice(0, -3))) {
+    return normalized.slice(0, -3);
+  }
+  return normalized || trimmed;
+}
+
+export function pairsMatch(a: string, b: string): boolean {
+  const ka = getPairKey(a);
+  const kb = getPairKey(b);
+  return Boolean(ka && kb && ka === kb);
 }
 
 /**

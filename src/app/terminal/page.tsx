@@ -12,6 +12,7 @@ import { Tabs,TabsContent,TabsList,TabsTrigger } from '@/components/ui/tabs';
 import DEXSwapModal from '@/components/wallet/DEXSwapModal';
 import WalletTokenPortfolio from '@/components/wallet/WalletTokenPortfolio';
 import { useAppState } from '@/context/AppContext';
+import { useServerAutopilot } from '@/hooks/useServerAutopilot';
 import { useTradingEngine } from '@/hooks/useTradingEngine';
 import type { SwapToken } from '@/services/dexSwapService';
 import { Bot,Coins,Zap } from 'lucide-react';
@@ -72,6 +73,7 @@ export default function TradingTerminalPage() {
   } = useTradingEngine();
 
   const { setTradingMode, reserveVault } = useAppState();
+  const serverAutopilot = useServerAutopilot();
 
   const handleResetDemo = () => {
     const confirmMsg =
@@ -130,6 +132,7 @@ export default function TradingTerminalPage() {
         reserveVault={reserveVault}
         equity={equity}
         activePositions={activePositions}
+        serverPositions={serverAutopilot.data?.state.positions || []}
         solanaBalance={solanaBalance}
         evmBalance={evmBalance}
         walletChain={walletChain}
@@ -142,14 +145,19 @@ export default function TradingTerminalPage() {
       <AILearningStatusBanner />
 
       {/* 24/7 Server Autopilot + Live Sector Intelligence Compact Bar */}
-      <ServerAutopilotPanel compact />
+      <ServerAutopilotPanel compact autopilot={serverAutopilot} />
 
-      {/* Active Positions Table */}
+      {/* Single Unified Active Positions Table (Browser + 24/7 Server, zero duplicates) */}
       <ActivePositionsTable
         livePrices={livePrices}
         setSelectedPosition={setSelectedPosition}
         handleClosePosition={handleClosePosition}
         handleCloseAllPositions={handleCloseAllPositions}
+        serverPositions={serverAutopilot.data?.state.positions || []}
+        onCloseServerPosition={(positionId, pair) =>
+          serverAutopilot.sendAction({ action: 'close_position', positionId }, `Clôture ${pair}`)
+        }
+        serverBusy={serverAutopilot.busyAction !== null}
       />
 
       {/* Navigation Tabs */}
@@ -216,7 +224,7 @@ export default function TradingTerminalPage() {
 
         {/* Tab 2: Automatic Bots & Intelligence */}
         <TabsContent value="bots" className="m-0 focus-visible:outline-none space-y-6">
-          <ServerAutopilotPanel />
+          <ServerAutopilotPanel autopilot={serverAutopilot} />
 
           <MarketRadarAndChart
             selectedPair={selectedPair}

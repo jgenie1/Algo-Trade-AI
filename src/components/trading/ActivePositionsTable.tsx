@@ -14,6 +14,7 @@ import {
 import { useAppState } from '@/context/AppContext';
 import { getDisplayPairLabel,resolveLivePrice } from '@/lib/symbolUtils';
 import { cn,formatSmartPnl,getRealMarketBasePrice,isRealOnChainPosition } from '@/lib/utils';
+import type { ServerPosition } from '@/services/serverAutopilotEngine';
 import { getExplorerTxUrl } from '@/utils/explorerLinks';
 import { Activity,ExternalLink,Eye } from 'lucide-react';
 import React from 'react';
@@ -23,6 +24,9 @@ interface ActivePositionsTableProps {
   setSelectedPosition: (pos: any) => void;
   handleClosePosition: (pos: any) => void;
   handleCloseAllPositions?: (targetMode?: 'DEMO' | 'REAL') => void;
+  serverPositions?: ServerPosition[];
+  onCloseServerPosition?: (positionId: string, pair: string) => Promise<any>;
+  serverBusy?: boolean;
 }
 
 function getPositionChain(pos: any): 'SOL' | 'BSC' {
@@ -45,7 +49,10 @@ export default function ActivePositionsTable({
   livePrices,
   setSelectedPosition,
   handleClosePosition,
-  handleCloseAllPositions
+  handleCloseAllPositions,
+  serverPositions = [],
+  onCloseServerPosition,
+  serverBusy = false
 }: ActivePositionsTableProps) {
   const { activePositions, setActivePositions, setBalance, setReserveVault, setClosedPositions, setBots, tradingMode, isLoading } = useAppState();
   const [closingIds, setClosingIds] = React.useState<Record<string, boolean>>({});
@@ -182,11 +189,22 @@ export default function ActivePositionsTable({
     });
   }, [safePositions, tradingMode]);
 
+  const filteredServerPositions = React.useMemo(() => {
+    if (!Array.isArray(serverPositions)) return [];
+    return serverPositions.filter((sp) => {
+      if (!sp) return false;
+      const isServerReal = sp.venue !== 'DEMO';
+      return tradingMode === 'REAL' ? isServerReal : !isServerReal;
+    });
+  }, [serverPositions, tradingMode]);
+
+  const totalOpenCount = filteredPositions.length + filteredServerPositions.length;
+
   const isSolMode = tradingMode === 'REAL';
 
-  // Calcul du PnL Total En Direct cumulé memoizé
+  // Calcul du PnL Total En Direct cumulé memoizé (local + serveur 24/7)
   const totalLiveProfit = React.useMemo(() => {
-    return filteredPositions.reduce((acc: number, p: any) => {
+    const localSum = filteredPositions.reduce((acc: number, p: any) => {
       const lev = typeof p.leverage === 'number' && !isNaN(p.leverage) ? p.leverage : 1;
       const amt = typeof p.amount === 'number' && !isNaN(p.amount) ? p.amount : 0;
       const entry = typeof p.entryPrice === 'number' && !isNaN(p.entryPrice) && p.entryPrice > 0 ? p.entryPrice : getRealMarketBasePrice(p.pair);
@@ -197,7 +215,11 @@ export default function ActivePositionsTable({
       const liveProfit = pctDiff * amt * lev * (isLong ? 1 : -1);
       return acc + (isNaN(liveProfit) ? 0 : liveProfit);
     }, 0);
-  }, [filteredPositions, livePrices]);
+    const serverSum = isSolMode
+      ? 0
+      : filteredServerPositions.reduce((acc, sp) => acc + (Number.isFinite(sp.unrealizedPnlUsd) ? sp.unrealizedPnlUsd : 0), 0);
+    return localSum + serverSum;
+  }, [filteredPositions, filteredServerPositions, livePrices, isSolMode]);
 
   const isTotalProfit = totalLiveProfit >= 0;
 
@@ -249,24 +271,31 @@ export default function ActivePositionsTable({
         <CardTitle className="text-base font-extrabold uppercase tracking-wider text-white font-headline flex items-center justify-between flex-wrap gap-3">
           <div className="flex items-center gap-2.5">
             <Activity className="h-5 w-5 text-emerald-400 animate-pulse" />
-            <span>{tradingMode === 'DEMO' ? "Positions Ouvertes Démo" : "Positions Ouvertes Réelles (SOL)"} ({filteredPositions.length})</span>
+            <span>{tradingMode === 'DEMO' ? "Positions Ouvertes Démo" : "Positions Ouvertes Réelles"} ({totalOpenCount})</span>
           </div>
 
           <div className="flex items-center gap-2">
             {/* Bouton Tout Fermer */}
-            {filteredPositions.length > 0 && (
+            {totalOpenCount > 0 && (
               <Button
-                onClick={handleAllClose}
-                disabled={isClosingAll}
+                onClick={async (e) => {
+                  await handleAllClose(e);
+                  if (onCloseServerPosition) {
+                    for (const sp of filteredServerPositions) {
+                      await onCloseServerPosition(sp.id, sp.pair);
+                    }
+                  }
+                }}
+                disabled={isClosingAll || serverBusy}
                 size="sm"
                 className="h-7 px-2.5 bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/40 text-[10px] font-bold rounded-lg transition-all active:scale-95 cursor-pointer disabled:opacity-50"
               >
-                {isClosingAll ? "Fermeture..." : `Tout Fermer (${filteredPositions.length})`}
+                {isClosingAll ? "Fermeture..." : `Tout Fermer (${totalOpenCount})`}
               </Button>
             )}
 
             {/* Badge PnL Total En Direct */}
-            {filteredPositions.length > 0 && (
+            {totalOpenCount > 0 && (
               <div className={cn(
                 "px-3 py-1.5 rounded-xl border text-xs font-mono font-extrabold flex items-center gap-2 shadow-inner transition-all",
                 isTotalProfit 
@@ -284,14 +313,14 @@ export default function ActivePositionsTable({
       </CardHeader>
 
       <CardContent className="pt-4">
-        {isLoading && filteredPositions.length === 0 ? (
+        {isLoading && totalOpenCount === 0 ? (
           <div className="border border-white/10 rounded-xl p-6 flex items-center gap-3 bg-white/5">
             <div className="h-5 w-5 animate-spin rounded-full border-2 border-t-transparent border-[#c2ff0c]" />
             <span className="text-sm text-slate-300 font-medium font-body">Chargement des positions depuis Firebase...</span>
           </div>
-        ) : filteredPositions.length === 0 ? (
+        ) : totalOpenCount === 0 ? (
           <div className="border border-dashed border-white/15 rounded-xl p-8 text-center text-slate-300 font-body text-sm bg-white/[0.02]">
-            {tradingMode === 'DEMO' ? "Aucune position démo ouverte actuellement." : "Aucun snipe SOL actif actuellement."}
+            {tradingMode === 'DEMO' ? "Aucune position démo ouverte (navigateur ou serveur 24/7)." : "Aucune position réelle ouverte (Solana / Binance / MT5)."}
           </div>
         ) : (
           <div className="space-y-3">
@@ -451,6 +480,58 @@ export default function ActivePositionsTable({
                         {p.id && closingIds[p.id] ? "Fermeture..." : "Fermer"}
                       </Button>
                     </div>
+                  </div>
+                );
+              })}
+              {filteredServerPositions.map((sp) => {
+                const isLong = sp.side === 'BUY';
+                const current = resolveLivePrice(sp.pair, livePrices) || sp.currentPrice || sp.entryPrice;
+                const pctDiff = sp.entryPrice > 0 ? ((current - sp.entryPrice) * (isLong ? 1 : -1)) / sp.entryPrice : 0;
+                const livePnl = sp.marginUsd * pctDiff * sp.leverage;
+                const pnlUsd = Number.isFinite(livePnl) ? livePnl : sp.unrealizedPnlUsd;
+                const pnlPct = Number.isFinite(pctDiff) ? pctDiff * sp.leverage * 100 : sp.unrealizedPnlPct;
+                const isProfit = pnlUsd >= 0;
+                return (
+                  <div
+                    key={`srv_mob_${sp.id}`}
+                    className="p-4 bg-[#1a1429] border border-cyan-500/30 rounded-2xl space-y-3 shadow-lg"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-mono font-extrabold text-base text-white">{sp.pair}</span>
+                        <Badge className="text-[9px] font-extrabold px-1.5 py-0.5 rounded border uppercase bg-cyan-500/20 text-cyan-200 border-cyan-400/30">
+                          SERVEUR 24/7
+                        </Badge>
+                        <Badge className={cn("text-xs font-extrabold px-2.5 py-0.5 rounded-full border-none", isLong ? 'bg-emerald-500/25 text-emerald-300' : 'bg-rose-500/25 text-rose-300')}>
+                          {sp.side} {sp.leverage}x
+                        </Badge>
+                        {sp.trailingActive && <span className="text-[9px] px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 font-bold">TRAIL</span>}
+                        {!sp.trailingActive && sp.breakevenMoved && <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-bold">BE</span>}
+                      </div>
+                      <div className="text-right font-mono">
+                        <span className={cn("text-base font-extrabold", isProfit ? "text-[#c2ff0c]" : "text-rose-400")}>
+                          {isProfit ? '+' : ''}${pnlUsd.toFixed(2)}
+                        </span>
+                        <span className={cn("text-xs font-bold block", isProfit ? "text-emerald-400" : "text-rose-400")}>
+                          ({isProfit ? '+' : ''}{pnlPct.toFixed(2)}%)
+                        </span>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 text-xs font-mono text-slate-300 bg-black/40 p-3 rounded-xl border border-white/10">
+                      <div>Entrée: <span className="text-white font-extrabold">{formatDisplayPrice(sp.entryPrice)}</span></div>
+                      <div>Prix Direct: <span className="text-white font-extrabold">{formatDisplayPrice(current)}</span></div>
+                      <div>SL: <span className={cn("font-extrabold", sp.breakevenMoved ? "text-emerald-400" : "text-rose-400")}>{formatDisplayPrice(sp.stopLoss)}</span></div>
+                      <div>TP: <span className="text-emerald-400 font-extrabold">{formatDisplayPrice(sp.takeProfit)}</span></div>
+                    </div>
+                    {onCloseServerPosition && (
+                      <Button
+                        onClick={() => onCloseServerPosition(sp.id, sp.pair)}
+                        disabled={serverBusy}
+                        className="w-full h-9 bg-rose-600/30 hover:bg-rose-600/40 border border-rose-500/40 text-rose-200 text-xs font-headline font-bold rounded-xl disabled:opacity-50"
+                      >
+                        Fermer (Serveur 24/7)
+                      </Button>
+                    )}
                   </div>
                 );
               })}
@@ -642,6 +723,75 @@ export default function ActivePositionsTable({
                               {p.id && closingIds[p.id] ? "Fermeture..." : "Fermer"}
                             </Button>
                           </div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                  {filteredServerPositions.map((sp) => {
+                    const isLong = sp.side === 'BUY';
+                    const current = resolveLivePrice(sp.pair, livePrices) || sp.currentPrice || sp.entryPrice;
+                    const pctDiff = sp.entryPrice > 0 ? ((current - sp.entryPrice) * (isLong ? 1 : -1)) / sp.entryPrice : 0;
+                    const livePnl = sp.marginUsd * pctDiff * sp.leverage;
+                    const pnlUsd = Number.isFinite(livePnl) ? livePnl : sp.unrealizedPnlUsd;
+                    const pnlPct = Number.isFinite(pctDiff) ? pctDiff * sp.leverage * 100 : sp.unrealizedPnlPct;
+                    const isProfit = pnlUsd >= 0;
+                    const effSl = sp.stopLoss;
+                    const effTp = sp.takeProfit;
+                    const range = Math.abs(effTp - effSl);
+                    const progressPct = range > 0
+                      ? Math.max(0, Math.min(100, isLong ? ((current - effSl) / range) * 100 : ((effSl - current) / range) * 100))
+                      : 50;
+                    return (
+                      <TableRow key={`srv_dt_${sp.id}`} className="border-b border-cyan-500/20 bg-cyan-950/10 hover:bg-cyan-950/20 transition-colors">
+                        <TableCell className="py-3.5 px-4 font-extrabold font-mono text-sm text-white flex items-center gap-2 flex-wrap">
+                          <span>{sp.pair}</span>
+                          <Badge className="text-[9px] font-extrabold px-1.5 py-0.2 rounded border uppercase bg-cyan-500/20 text-cyan-200 border-cyan-400/30">
+                            SERVEUR 24/7
+                          </Badge>
+                          <span className="text-[9px] text-slate-400 font-mono">[{sp.venue}]</span>
+                          {sp.trailingActive && <span className="text-[9px] px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 font-bold">TRAIL</span>}
+                          {!sp.trailingActive && sp.breakevenMoved && <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-bold">BE</span>}
+                        </TableCell>
+                        <TableCell className="py-3.5 px-4">
+                          <Badge className={cn("text-xs font-extrabold px-2.5 py-0.5 border-none", isLong ? 'bg-emerald-500/25 text-emerald-300' : 'bg-rose-500/25 text-rose-300')}>
+                            {sp.side}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="py-3.5 px-4 font-mono text-sm text-slate-200 font-bold">{sp.leverage}x</TableCell>
+                        <TableCell className="py-3.5 px-4 font-mono text-sm text-slate-200 font-bold">{sp.marginUsd.toFixed(2)} $</TableCell>
+                        <TableCell className="py-3.5 px-4 font-mono text-sm text-slate-200 font-bold">{formatDisplayPrice(sp.entryPrice)}</TableCell>
+                        <TableCell className="py-3.5 px-4 font-mono text-sm text-[#c2ff0c] font-extrabold">{formatDisplayPrice(current)}</TableCell>
+                        <TableCell className="py-3.5 px-4 font-mono text-xs min-w-[140px]">
+                          <div className="flex flex-col gap-1">
+                            <span className={cn("font-bold whitespace-nowrap", sp.breakevenMoved ? "text-emerald-400" : "text-rose-400")}>
+                              SL: {formatDisplayPrice(effSl)}
+                              {sp.breakevenMoved && <span className="text-[9px] text-emerald-300/90 ml-1 font-semibold">🛡️ BE</span>}
+                            </span>
+                            <span className="text-emerald-400 font-bold whitespace-nowrap">TP: {formatDisplayPrice(effTp)}</span>
+                            <div className="w-full h-1.5 bg-white/10 rounded-full overflow-hidden mt-0.5">
+                              <div className={cn("h-full rounded-full transition-all duration-300", isProfit ? "bg-emerald-400" : "bg-rose-400")} style={{ width: `${progressPct}%` }} />
+                            </div>
+                          </div>
+                        </TableCell>
+                        <TableCell className="py-3.5 px-4 text-right">
+                          <span className={cn("font-mono font-extrabold text-sm", isProfit ? "text-[#c2ff0c]" : "text-rose-400")}>
+                            {isProfit ? '+' : ''}${pnlUsd.toFixed(2)}
+                          </span>
+                          <span className={cn("text-xs font-mono font-bold block opacity-90", isProfit ? "text-emerald-400" : "text-rose-400")}>
+                            ({isProfit ? '+' : ''}{pnlPct.toFixed(2)}%)
+                          </span>
+                        </TableCell>
+                        <TableCell className="py-3.5 px-4 text-center">
+                          {onCloseServerPosition && (
+                            <Button
+                              onClick={() => onCloseServerPosition(sp.id, sp.pair)}
+                              disabled={serverBusy}
+                              size="sm"
+                              className="h-8 px-3 bg-rose-600/30 hover:bg-rose-600/40 border border-rose-500/40 text-rose-200 text-xs font-bold rounded-lg cursor-pointer active:scale-95 transition-all disabled:opacity-50"
+                            >
+                              Fermer
+                            </Button>
+                          )}
                         </TableCell>
                       </TableRow>
                     );

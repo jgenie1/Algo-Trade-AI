@@ -4,10 +4,9 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { useServerAutopilot, type AutopilotApiResponse } from '@/hooks/useServerAutopilot';
 import { cn } from '@/lib/utils';
-import type { LearningTelemetrySummary } from '@/services/aiClosedLoopLearningService';
 import type { MarketIntelligenceSnapshot } from '@/services/marketIntelligenceService';
-import type { ServerAutopilotState, ServerVenueReadiness } from '@/services/serverAutopilotEngine';
 import { VALID_STRATEGIES } from '@/services/strategyEngine';
 import {
   Activity,
@@ -29,27 +28,28 @@ import {
   TrendingDown,
   TrendingUp,
   Upload,
-  X,
 } from 'lucide-react';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 
-interface AutopilotApiResponse {
-  success: boolean;
-  state: ServerAutopilotState;
-  venues: ServerVenueReadiness;
-  learningSummary: LearningTelemetrySummary;
-  authRequired?: boolean;
-  error?: string;
+interface ServerAutopilotPanelProps {
+  compact?: boolean;
+  autopilot?: {
+    data: AutopilotApiResponse | null;
+    intel: MarketIntelligenceSnapshot | null;
+    busyAction: string | null;
+    feedback: { type: 'ok' | 'err'; text: string } | null;
+    setFeedback: (fb: { type: 'ok' | 'err'; text: string } | null) => void;
+    adminToken: string;
+    setAdminToken: (t: string) => void;
+    sendAction: (payload: Record<string, unknown>, label: string) => Promise<any | null>;
+  };
 }
 
-export default function ServerAutopilotPanel({ compact = false }: { compact?: boolean }) {
-  const [data, setData] = useState<AutopilotApiResponse | null>(null);
-  const [intel, setIntel] = useState<MarketIntelligenceSnapshot | null>(null);
-  const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+export default function ServerAutopilotPanel({ compact = false, autopilot }: ServerAutopilotPanelProps) {
+  const internal = useServerAutopilot(!autopilot);
+  const active = autopilot || internal;
+  const { data, intel, busyAction, feedback, setFeedback, adminToken, setAdminToken, sendAction } = active;
 
-  // Ephemeral in-memory admin token (NEVER persisted to localStorage)
-  const [adminToken, setAdminToken] = useState<string>('');
   const [showSettings, setShowSettings] = useState<boolean>(false);
   const [cfgStrategy, setCfgStrategy] = useState<string>(VALID_STRATEGIES[0]);
   const [cfgWatchlist, setCfgWatchlist] = useState<string>('BTC, ETH, SOL, EURUSD');
@@ -59,79 +59,16 @@ export default function ServerAutopilotPanel({ compact = false }: { compact?: bo
   const settingsSyncedRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const loadAll = useCallback(async () => {
-    try {
-      const [apRes, intelRes] = await Promise.all([
-        fetch('/api/autopilot', { cache: 'no-store' }),
-        fetch('/api/market-intelligence', { cache: 'no-store' }),
-      ]);
-      if (apRes.ok) {
-        const apJson = (await apRes.json()) as AutopilotApiResponse;
-        if (apJson?.success) {
-          setData(apJson);
-          if (!settingsSyncedRef.current && apJson.state) {
-            setCfgStrategy(apJson.state.strategy);
-            setCfgWatchlist((apJson.state.watchlist || []).join(', '));
-            setCfgRiskPct(String(apJson.state.riskPerTradePct ?? 1));
-            setCfgMaxPos(String(apJson.state.maxConcurrentPositions ?? 3));
-            setCfgDailyLossPct(String(apJson.state.dailyLossLimitPct ?? 4));
-            settingsSyncedRef.current = true;
-          }
-        }
-      }
-      if (intelRes.ok) {
-        const intelJson = await intelRes.json();
-        if (intelJson?.success && intelJson.snapshot) setIntel(intelJson.snapshot);
-      }
-    } catch {
-      // Keep previous snapshot silently
-    }
-  }, []);
-
   useEffect(() => {
-    loadAll();
-    const id = setInterval(loadAll, 20_000);
-    return () => clearInterval(id);
-  }, [loadAll]);
-
-  const sendAction = async (payload: Record<string, unknown>, label: string): Promise<any | null> => {
-    setBusyAction(label);
-    setFeedback(null);
-    try {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (adminToken.trim()) {
-        headers['x-autopilot-token'] = adminToken.trim();
-      }
-      const res = await fetch('/api/autopilot', {
-        method: 'POST',
-        headers,
-        cache: 'no-store',
-        body: JSON.stringify(payload),
-      });
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok || !json?.success) {
-        setFeedback({ type: 'err', text: json?.error || `Échec action (${label}) — HTTP ${res.status}` });
-        return null;
-      }
-      if (json.state) {
-        setData((prev) => ({
-          success: true,
-          state: json.state,
-          venues: json.venues || prev?.venues!,
-          learningSummary: json.learningSummary || prev?.learningSummary!,
-          authRequired: prev?.authRequired,
-        }));
-      }
-      setFeedback({ type: 'ok', text: `Action « ${label} » effectuée.` });
-      return json;
-    } catch (err: any) {
-      setFeedback({ type: 'err', text: err?.message || 'Erreur réseau vers /api/autopilot' });
-      return null;
-    } finally {
-      setBusyAction(null);
-      setTimeout(() => setFeedback(null), 5000);
+    if (!settingsSyncedRef.current && data?.state) {
+      setCfgStrategy(data.state.strategy);
+      setCfgWatchlist((data.state.watchlist || []).join(', '));
+      setCfgRiskPct(String(data.state.riskPerTradePct ?? 1));
+      setCfgMaxPos(String(data.state.maxConcurrentPositions ?? 3));
+      setCfgDailyLossPct(String(data.state.dailyLossLimitPct ?? 4));
+      settingsSyncedRef.current = true;
     }
-  };
+  }, [data]);
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -741,110 +678,46 @@ export default function ServerAutopilotPanel({ compact = false }: { compact?: bo
         </div>
       </div>
 
-      {/* Open Server Positions + Recent Logs */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <div className="lg:col-span-6 rounded-xl bg-black/30 border border-white/10 p-3.5 space-y-2.5">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-extrabold uppercase text-white font-headline">
-              Positions 24/7 Ouvertes ({state.positions.length}/{state.maxConcurrentPositions})
-            </span>
-            <span className="text-[10px] text-slate-400 font-mono truncate max-w-[55%]">
-              Watchlist: {state.watchlist.join(', ')}
-            </span>
-          </div>
-
-          {state.positions.length === 0 ? (
-            <p className="text-xs text-slate-400 py-3">
-              Aucune position ouverte — le moteur attend un signal multi-timeframes validé par l’actualité.
-            </p>
-          ) : (
-            <div className="space-y-2">
-              {state.positions.map((pos) => (
-                <div
-                  key={pos.id}
-                  className="p-2.5 rounded-lg bg-white/[0.03] border border-white/10 flex items-center justify-between gap-2 text-xs"
-                >
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span
-                        className={cn(
-                          'text-[10px] font-black px-1.5 py-0.5 rounded',
-                          pos.side === 'BUY' ? 'bg-emerald-500/20 text-emerald-300' : 'bg-rose-500/20 text-rose-300'
-                        )}
-                      >
-                        {pos.side}
-                      </span>
-                      <span className="font-bold text-white font-mono">{pos.pair}</span>
-                      <span className="text-[9px] text-slate-400 font-mono">[{pos.venue}]</span>
-                      {pos.trailingActive && (
-                        <span className="text-[9px] px-1 rounded bg-cyan-500/20 text-cyan-300 font-bold">TRAIL</span>
-                      )}
-                      {!pos.trailingActive && pos.breakevenMoved && (
-                        <span className="text-[9px] px-1 rounded bg-amber-500/20 text-amber-300 font-bold">BE</span>
-                      )}
-                    </div>
-                    <div className="text-[10px] text-slate-400 font-mono">
-                      Entrée {pos.entryPrice.toFixed(pos.entryPrice > 10 ? 2 : 5)} • SL {pos.stopLoss.toFixed(pos.entryPrice > 10 ? 2 : 5)} • TP{' '}
-                      {pos.takeProfit.toFixed(pos.entryPrice > 10 ? 2 : 5)}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <div className={cn('text-right font-mono font-bold text-xs', pos.unrealizedPnlUsd >= 0 ? 'text-emerald-400' : 'text-rose-400')}>
-                      <div>{pos.unrealizedPnlUsd >= 0 ? '+' : ''}${pos.unrealizedPnlUsd.toFixed(2)}</div>
-                      <div className="text-[9px]">{pos.unrealizedPnlPct >= 0 ? '+' : ''}{pos.unrealizedPnlPct.toFixed(1)}%</div>
-                    </div>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => sendAction({ action: 'close_position', positionId: pos.id }, `Clôture ${pos.pair}`)}
-                      disabled={busyAction !== null}
-                      className="h-7 w-7 p-0 text-slate-400 hover:text-rose-400 hover:bg-rose-500/15"
-                      title="Clôturer la position"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </Button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        <div className="lg:col-span-6 rounded-xl bg-black/30 border border-white/10 p-3.5 space-y-2.5">
-          <span className="text-xs font-extrabold uppercase text-purple-200 font-headline block">
+      {/* Server Decision Journal (open positions unified in top Positions Ouvertes table) */}
+      <div className="rounded-xl bg-black/30 border border-white/10 p-3.5 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-extrabold uppercase text-purple-200 font-headline">
             Journal Décisions IA &amp; Apprentissage (24/7)
           </span>
-          {state.logs.length === 0 ? (
-            <p className="text-xs text-slate-400 py-3">
-              {state.stats.cyclesCompleted > 0
-                ? `Scan actif (${state.stats.cyclesCompleted} cycles) — en attente d’un signal haute conviction.`
-                : 'Premier cycle serveur en attente de démarrage...'}
-            </p>
-          ) : (
-            <div className="space-y-1 max-h-40 overflow-y-auto pr-1 font-mono text-[10px]">
-              {state.logs.slice(0, 15).map((lg) => (
-                <div
-                  key={lg.id}
-                  className={cn(
-                    'rounded px-2 py-1 border border-white/5',
-                    lg.level === 'trade'
-                      ? 'bg-emerald-500/10 text-emerald-200'
-                      : lg.level === 'error'
-                        ? 'bg-rose-500/10 text-rose-200'
-                        : lg.level === 'warn'
-                          ? 'bg-amber-500/10 text-amber-200'
-                          : 'bg-white/[0.02] text-slate-300'
-                  )}
-                >
-                  <span className="text-slate-500 mr-1.5">
-                    {new Date(lg.timestamp).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
-                  </span>
-                  {lg.message}
-                </div>
-              ))}
-            </div>
-          )}
+          <span className="text-[10px] text-slate-400 font-mono">
+            {state.positions.length}/{state.maxConcurrentPositions} pos. serveur affichées dans le tableau unifié « Positions Ouvertes » (anti-croisement actif) • Watchlist: {state.watchlist.join(', ')}
+          </span>
         </div>
+        {state.logs.length === 0 ? (
+          <p className="text-xs text-slate-400 py-3">
+            {state.stats.cyclesCompleted > 0
+              ? `Scan actif (${state.stats.cyclesCompleted} cycles) — en attente d’un signal haute conviction.`
+              : 'Premier cycle serveur en attente de démarrage...'}
+          </p>
+        ) : (
+          <div className="space-y-1 max-h-48 overflow-y-auto pr-1 font-mono text-[10px]">
+            {state.logs.slice(0, 15).map((lg) => (
+              <div
+                key={lg.id}
+                className={cn(
+                  'rounded px-2 py-1 border border-white/5',
+                  lg.level === 'trade'
+                    ? 'bg-emerald-500/10 text-emerald-200'
+                    : lg.level === 'error'
+                      ? 'bg-rose-500/10 text-rose-200'
+                      : lg.level === 'warn'
+                        ? 'bg-amber-500/10 text-amber-200'
+                        : 'bg-white/[0.02] text-slate-300'
+                )}
+              >
+                <span className="text-slate-500 mr-1.5">
+                  {new Date(lg.timestamp).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                </span>
+                {lg.message}
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Closed Trades History Table */}

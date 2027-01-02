@@ -1,6 +1,7 @@
 "use client";
 
 import { AppState,db,DEFAULT_USER,getActiveUserId,saveFullState } from '@/lib/firebase';
+import { getPairKey } from '@/lib/symbolUtils';
 import { fetchLiveUsdHtgRate,getRealMarketBasePrice,initClientUsdHtgRate,isRealOnChainPosition } from '@/lib/utils';
 import type {
   AppContextType,
@@ -107,6 +108,7 @@ export function AppContextProvider({ children }: { children: React.ReactNode }) 
     const sanitizePositions = (arr: any[]): Position[] => {
       if (!Array.isArray(arr)) return [];
       const seenIds = new Set<string>();
+      const seenBotPairKeys = new Set<string>();
       const closedIds = new Set((closedPositionsRef.current || []).map(c => c.id));
       const cleaned: Position[] = [];
 
@@ -129,6 +131,13 @@ export function AppContextProvider({ children }: { children: React.ReactNode }) 
 
         const isReal = isRealOnChainPosition(p);
         const calculatedMode: 'DEMO' | 'REAL' = isReal ? 'REAL' : 'DEMO';
+        if (p.botId) {
+          const botPairKey = `${calculatedMode}:${p.botId}:${getPairKey(cleanPair)}`;
+          if (seenBotPairKeys.has(botPairKey)) {
+            continue;
+          }
+          seenBotPairKeys.add(botPairKey);
+        }
         const rawAmt = typeof p.amount === 'number' && !isNaN(p.amount) ? p.amount : 0;
         const amt = isReal ? parseFloat(rawAmt.toFixed(4)) : (rawAmt < 1 ? parseFloat(rawAmt.toFixed(4)) : parseFloat(rawAmt.toFixed(2)));
         const expectedBase = getRealMarketBasePrice(cleanPair);

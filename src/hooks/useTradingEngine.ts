@@ -2,7 +2,7 @@
 
 import { useAppState } from '@/context/AppContext';
 import { saveBotLearnings } from '@/lib/firebase';
-import { resolveLivePrice } from '@/lib/symbolUtils';
+import { getPairKey, resolveLivePrice } from '@/lib/symbolUtils';
 import { formatSmartPnl,getRealMarketBasePrice,isRealOnChainPosition } from '@/lib/utils';
 import { getSessionSolanaPrivateKey } from '@/lib/sessionKeyStore';
 import { getLearningTelemetrySummary, getStrategyLearningProfile, getSymbolAdaptiveMultiplier, recordTradeTelemetry } from '@/services/aiClosedLoopLearningService';
@@ -565,7 +565,34 @@ export function useTradingEngine() {
   const solanaBalanceRef = useRef(solanaBalance);
   const botCooldownsRef = useRef<Record<string, number>>({});
   const inFlightBotsRef = useRef<Record<string, boolean>>({});
+  const inFlightPairsRef = useRef<Record<string, number>>({});
+  const serverPositionsRef = useRef<Array<{ id: string; pair: string; venue: string }>>([]);
+  const crossoverLogCooldownRef = useRef<Record<string, number>>({});
   const closingPositionsRef = useRef<Record<string, boolean>>({});
+
+  // Keep server 24/7 open positions synced to prevent browser ↔ server crossovers
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleAutopilotUpdate = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (Array.isArray(detail)) {
+        serverPositionsRef.current = detail.filter((p: any) => p && typeof p.pair === 'string');
+      }
+    };
+    window.addEventListener('autopilot_state_updated', handleAutopilotUpdate);
+    // Initial seed in case browser bots tick before first panel poll
+    fetch('/api/autopilot', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.success && Array.isArray(d?.state?.positions)) {
+          serverPositionsRef.current = d.state.positions;
+        }
+      })
+      .catch(() => {});
+    return () => {
+      window.removeEventListener('autopilot_state_updated', handleAutopilotUpdate);
+    };
+  }, []);
 
   const closePositionByIdRef = useRef<(posIdOrPos: string | Position, exitPrice: number, reason: string) => void>(() => {});
   const refreshWalletRef = useRef<() => void>(() => {});
@@ -928,6 +955,16 @@ export function useTradingEngine() {
             const details = `[Expert 14-Points] Recommandation: ${analysis.recommendation} (Prob x10: ${analysis.probabilities.x10}%, x20: ${analysis.probabilities.x20}%, x100: ${analysis.probabilities.x100}%).`;
 
             const targetPair = `SOL:${matchingCoin.mint}:${matchingCoin.symbol}`;
+            const pumpMode: 'DEMO' | 'REAL' = tradingModeRef.current === 'REAL' ? 'REAL' : 'DEMO';
+            const pumpPairKey = `${pumpMode}:${getPairKey(targetPair)}`;
+            const hasPumpLocalDup = activePositionsRef.current.some(p => {
+              const pMode: 'DEMO' | 'REAL' = isRealOnChainPosition(p) ? 'REAL' : 'DEMO';
+              return pMode === pumpMode && getPairKey(p.pair) === getPairKey(targetPair);
+            });
+            const pumpInFlightTs = inFlightPairsRef.current[pumpPairKey] || 0;
+            if (hasPumpLocalDup || (pumpInFlightTs > 0 && Date.now() - pumpInFlightTs < 30_000)) {
+              continue;
+            }
             let lastClose = 0;
             try {
               const dexRes = await fetch(`https://api.dexscreener.com/latest/dex/tokens/${matchingCoin.mint}`, { cache: 'no-store' });
@@ -1107,6 +1144,7 @@ export function useTradingEngine() {
                 addBotLogRef.current(bot.id, bot.strategy, `Envoi transaction d'achat réelle SOL pour $${matchingCoin.symbol} (${posTradeAmount.toFixed(4)} SOL)...`, 'info');
                 
                 inFlightBotsRef.current[bot.id] = true;
+                inFlightPairsRef.current[pumpPairKey] = Date.now();
                 executeRealPumpTrade({
                   action: 'buy',
                   mint: matchingCoin.mint,
@@ -1119,8 +1157,11 @@ export function useTradingEngine() {
                   if (res && res.success && res.txHash) {
                     addBotLogRef.current(bot.id, bot.strategy, `[ACHAT RÉEL ON-CHAIN CONFIRMÉ] Hash: ${res.txHash.slice(0, 16)}... Solscan: ${getExplorerTxUrl('SOL', res.txHash)}`, 'trade');
                     const posWithTx = { ...newPos, txHash: res.txHash, mode: 'REAL' as const };
+                    if (!activePositionsRef.current.some(x => x.id === posWithTx.id || (isRealOnChainPosition(x) && getPairKey(x.pair) === getPairKey(posWithTx.pair)))) {
+                      activePositionsRef.current = [...activePositionsRef.current, posWithTx];
+                    }
                     setActivePositions(prev => {
-                      if (prev.some(x => x.id === posWithTx.id)) return prev;
+                      if (prev.some(x => x.id === posWithTx.id || (isRealOnChainPosition(x) && getPairKey(x.pair) === getPairKey(posWithTx.pair)))) return prev;
                       return [...prev, posWithTx];
                     });
 
@@ -1149,11 +1190,15 @@ export function useTradingEngine() {
                   addBotLogRef.current(bot.id, bot.strategy, `[ERREUR ACHAT RÉEL] ${err?.message || 'Erreur réseau Solana'}`, 'error');
                 }).finally(() => {
                   inFlightBotsRef.current[bot.id] = false;
+                  delete inFlightPairsRef.current[pumpPairKey];
                 });
               } else {
                 const demoPos = { ...newPos, mode: 'DEMO' as const };
+                if (!activePositionsRef.current.some(x => x.id === demoPos.id || (!isRealOnChainPosition(x) && getPairKey(x.pair) === getPairKey(demoPos.pair)))) {
+                  activePositionsRef.current = [...activePositionsRef.current, demoPos];
+                }
                 setActivePositions(prev => {
-                  if (prev.some(x => x.id === demoPos.id)) return prev;
+                  if (prev.some(x => x.id === demoPos.id || (!isRealOnChainPosition(x) && getPairKey(x.pair) === getPairKey(demoPos.pair)))) return prev;
                   return [...prev, demoPos];
                 });
                 balanceRef.current = Math.max(0, balanceRef.current - posTradeAmount);
@@ -1192,8 +1237,31 @@ export function useTradingEngine() {
                 continue;
               }
 
-              // Prevent opening multiple positions on the exact same pair for the same bot
-              if (activePositionsRef.current.some(p => p.pair === currentPair && p.botId === bot.id)) {
+              // Strict anti-crossover guard: block duplicate/opposing positions across ALL bots, manual orders, in-flight orders & Server 24/7 Autopilot
+              const pairKey = getPairKey(currentPair);
+              const botMode: 'DEMO' | 'REAL' = isRealMode ? 'REAL' : 'DEMO';
+              const flightKey = `${botMode}:${pairKey}`;
+              const inFlightTs = inFlightPairsRef.current[flightKey] || 0;
+              if (inFlightTs > 0 && Date.now() - inFlightTs < 30_000) {
+                continue;
+              }
+              const localConflict = activePositionsRef.current.some(p => {
+                const pMode: 'DEMO' | 'REAL' = isRealOnChainPosition(p) ? 'REAL' : 'DEMO';
+                return pMode === botMode && getPairKey(p.pair) === pairKey;
+              });
+              if (localConflict) {
+                continue;
+              }
+              const serverConflict = serverPositionsRef.current.some(sp => {
+                const spMode: 'DEMO' | 'REAL' = sp.venue === 'DEMO' ? 'DEMO' : 'REAL';
+                return spMode === botMode && getPairKey(sp.pair) === pairKey;
+              });
+              if (serverConflict) {
+                const logKey = `${bot.id}:${pairKey}`;
+                if (Date.now() - (crossoverLogCooldownRef.current[logKey] || 0) > 5 * 60 * 1000) {
+                  crossoverLogCooldownRef.current[logKey] = Date.now();
+                  addBotLogRef.current(bot.id, bot.strategy, `[ANTI-CROISEMENT] ${pairKey} déjà ouvert sur le Moteur 24/7 Serveur — doublon bloqué.`, 'info');
+                }
                 continue;
               }
 
@@ -1911,6 +1979,7 @@ export function useTradingEngine() {
                   addBotLogRef.current(bot.id, bot.strategy, `[JUPITER SWAP RÉEL] Achat on-chain ${pairSymbol} via Jupiter (${calculatedTradeAmt.toFixed(4)} SOL)...`, 'info');
 
                   inFlightBotsRef.current[bot.id] = true;
+                  inFlightPairsRef.current[flightKey] = Date.now();
                   executeJupiterSwap({
                     action: 'buy',
                     symbol: pairSymbol,
@@ -1920,9 +1989,13 @@ export function useTradingEngine() {
                   }).then(res => {
                     if (res && res.success && res.txHash) {
                       addBotLogRef.current(bot.id, bot.strategy, `[JUPITER ACHAT RÉEL CONFIRMÉ] Hash: ${res.txHash.slice(0, 16)}... Solscan: ${getExplorerTxUrl('SOL', res.txHash)}`, 'trade');
+                      const realPos = { ...newPos, txHash: res.txHash, mode: 'REAL' as const };
+                      if (!activePositionsRef.current.some(x => x.id === realPos.id || (isRealOnChainPosition(x) && getPairKey(x.pair) === pairKey))) {
+                        activePositionsRef.current = [...activePositionsRef.current, realPos];
+                      }
                       setActivePositions(prev => {
-                        if (prev.some(x => x.id === newPos.id)) return prev;
-                        return [...prev, { ...newPos, txHash: res.txHash, mode: 'REAL' as const }];
+                        if (prev.some(x => x.id === realPos.id || (isRealOnChainPosition(x) && getPairKey(x.pair) === pairKey))) return prev;
+                        return [...prev, realPos];
                       });
                       signalOpened = true;
 
@@ -1951,12 +2024,14 @@ export function useTradingEngine() {
                     addBotLogRef.current(bot.id, bot.strategy, `[ERREUR JUPITER RÉEL] ${err?.message || 'Erreur swap Solana'}`, 'error');
                   }).finally(() => {
                     inFlightBotsRef.current[bot.id] = false;
+                    delete inFlightPairsRef.current[flightKey];
                   });
                 } else if (useMt5Real) {
                   // Execute REAL order through live MT5 bridge (/api/mt5) — strictly fail-closed if simulated or rejected
                   const mt5Lots = Math.max(0.01, Number(((bot.capital || 100) / 1000).toFixed(2)));
                   addBotLogRef.current(bot.id, bot.strategy, `[MT5 RÉEL] Envoi ordre ${signal} ${cleanPair} (${mt5Lots} lots) vers MT5 Bridge...`, 'info');
                   inFlightBotsRef.current[bot.id] = true;
+                  inFlightPairsRef.current[flightKey] = Date.now();
                   placeRealMt5Order({
                     symbol: cleanPair,
                     type: signal === 'BUY' ? 'BUY' : 'SELL',
@@ -1968,9 +2043,13 @@ export function useTradingEngine() {
                   }).then((mt5Res) => {
                     if (mt5Res.success && mt5Res.ticket && !mt5Res.isSimulated) {
                       addBotLogRef.current(bot.id, bot.strategy, `[MT5 RÉEL CONFIRMÉ] Ticket #${mt5Res.ticket} (${cleanPair}) à ${mt5Res.price || executionPrice}.`, 'trade');
+                      const realPos = { ...newPos, txHash: `mt5_${mt5Res.ticket}`, mt5Ticket: mt5Res.ticket, executionVenue: 'MT5' as const, mode: 'REAL' as const };
+                      if (!activePositionsRef.current.some(x => x.id === realPos.id || (isRealOnChainPosition(x) && getPairKey(x.pair) === pairKey))) {
+                        activePositionsRef.current = [...activePositionsRef.current, realPos];
+                      }
                       setActivePositions((prev) => {
-                        if (prev.some((x) => x.id === newPos.id)) return prev;
-                        return [...prev, { ...newPos, txHash: `mt5_${mt5Res.ticket}`, mt5Ticket: mt5Res.ticket, executionVenue: 'MT5' as const, mode: 'REAL' as const }];
+                        if (prev.some((x) => x.id === realPos.id || (isRealOnChainPosition(x) && getPairKey(x.pair) === pairKey))) return prev;
+                        return [...prev, realPos];
                       });
                       signalOpened = true;
                     } else {
@@ -1978,12 +2057,14 @@ export function useTradingEngine() {
                     }
                   }).finally(() => {
                     inFlightBotsRef.current[bot.id] = false;
+                    delete inFlightPairsRef.current[flightKey];
                   });
                 } else if (useBinanceReal) {
                   // Execute REAL order through Binance Spot (/api/binance) when Binance API keys are configured
                   const quoteAmt = Math.max(10, Number((bot.capital || 50).toFixed(2)));
                   addBotLogRef.current(bot.id, bot.strategy, `[BINANCE RÉEL] Envoi ordre Spot ${signal} ${cleanPair} (${quoteAmt} USDT)...`, 'info');
                   inFlightBotsRef.current[bot.id] = true;
+                  inFlightPairsRef.current[flightKey] = Date.now();
                   placeRealBinanceOrder({
                     pair: cleanPair,
                     side: signal === 'BUY' ? 'BUY' : 'SELL',
@@ -1991,9 +2072,13 @@ export function useTradingEngine() {
                   }).then((binRes) => {
                     if (binRes.success && binRes.orderId) {
                       addBotLogRef.current(bot.id, bot.strategy, `[BINANCE RÉEL CONFIRMÉ] OrderId #${binRes.orderId} sur ${cleanPair}.`, 'trade');
+                      const realPos = { ...newPos, txHash: `binance_${binRes.orderId}`, binanceOrderId: binRes.orderId, executionVenue: 'BINANCE' as const, mode: 'REAL' as const };
+                      if (!activePositionsRef.current.some(x => x.id === realPos.id || (isRealOnChainPosition(x) && getPairKey(x.pair) === pairKey))) {
+                        activePositionsRef.current = [...activePositionsRef.current, realPos];
+                      }
                       setActivePositions((prev) => {
-                        if (prev.some((x) => x.id === newPos.id)) return prev;
-                        return [...prev, { ...newPos, txHash: `binance_${binRes.orderId}`, binanceOrderId: binRes.orderId, executionVenue: 'BINANCE' as const, mode: 'REAL' as const }];
+                        if (prev.some((x) => x.id === realPos.id || (isRealOnChainPosition(x) && getPairKey(x.pair) === pairKey))) return prev;
+                        return [...prev, realPos];
                       });
                       signalOpened = true;
                     } else {
@@ -2001,6 +2086,7 @@ export function useTradingEngine() {
                     }
                   }).finally(() => {
                     inFlightBotsRef.current[bot.id] = false;
+                    delete inFlightPairsRef.current[flightKey];
                   });
                 } else if (!isRealMode) {
                   // Route Forex & Commodities to MT5 bridge (SimulatedMT5Bridge) in DEMO mode
@@ -2016,10 +2102,14 @@ export function useTradingEngine() {
                     }).catch(() => {});
                   }
 
-                  // Virtual execution strictly in DEMO mode
+                  // Virtual execution strictly in DEMO mode (sync ref immediately to prevent same-tick duplicates)
                   const demoPos = { ...newPos, mode: 'DEMO' as const };
+                  if (activePositionsRef.current.some(x => x.id === demoPos.id || (!isRealOnChainPosition(x) && getPairKey(x.pair) === pairKey))) {
+                    continue;
+                  }
+                  activePositionsRef.current = [...activePositionsRef.current, demoPos];
                   setActivePositions(prev => {
-                    if (prev.some(x => x.id === demoPos.id || (x.botId === bot.id && x.pair === demoPos.pair))) return prev;
+                    if (prev.some(x => x.id === demoPos.id || (!isRealOnChainPosition(x) && getPairKey(x.pair) === pairKey))) return prev;
                     return [...prev, demoPos];
                   });
                   balanceRef.current = Math.max(0, balanceRef.current - calculatedTradeAmt);
