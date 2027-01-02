@@ -117,6 +117,9 @@ export default function TradingTerminalPage() {
               <span className="h-1.5 w-1.5 rounded-full bg-[#c2ff0c] animate-ping" />
               Live 24/7
             </span>
+            <span className="px-2 py-0.5 rounded-md bg-white/5 text-slate-400 border border-white/10 text-[10px] font-mono">
+              v3.1 Unifié
+            </span>
           </div>
           <p className="text-xs sm:text-sm text-slate-300 font-medium font-body">
             Gérez vos ordres manuellement, supervisez vos robots IA 24/7 ou convertissez vos tokens en USD en bloc.

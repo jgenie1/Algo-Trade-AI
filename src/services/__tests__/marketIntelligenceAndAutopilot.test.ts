@@ -247,6 +247,14 @@ async function runTests() {
     assert.ok(emaFearSig.conviction >= 0.72, `EMA Cross signal under F&G 16 must clear 0.72 gate (got ${emaFearSig.conviction})`);
   }
 
+  // Verify F&G 12 Extreme Fear does NOT drop EMA Cross SELL continuation (0.74) below 0.72 gate
+  const downCandles = makeTrendingCandles(60, 120, -0.04);
+  const fng12Intel = evaluateSymbolIntelligence('BTC', { ...extremeFearSnap, fearGreed: { value: 12, classification: 'Extreme Fear', updatedAt: now } }, now);
+  const emaSellFear = evaluateStrategySignal('EMA Cross', downCandles, 'BTCUSDT', { marketIntel: fng12Intel });
+  if (emaSellFear.signal === 'SELL') {
+    assert.ok(emaSellFear.conviction >= 0.72, `EMA Cross SELL under F&G 12 must stay >= 0.72 (got ${emaSellFear.conviction})`);
+  }
+
   // Verify real BTC/EURUSD USD margin conversion (never $0.02 unit-as-USD bug)
   const btcUnits = calculateVolatilityPositionSize({
     accountCapital: 1000,

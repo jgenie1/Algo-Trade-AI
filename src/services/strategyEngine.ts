@@ -380,12 +380,19 @@ export function evaluateStrategySignal(
 
   // --- F14 REGIME FILTERS ---
 
-  // 1. Low Momentum Gate: Flat sideways markets with low ADX are filtered to NEUTRAL
+  // 1. Low Momentum Gate: Flat sideways markets with low ADX or near-zero range are filtered to NEUTRAL
   const minAdx = isCrossoverSignal ? 15 : 20;
-  if (currentAdx < minAdx || (candles.length >= 20 && Math.abs(candles[candles.length - 1].close - candles[candles.length - 20].close) / currentPrice < 0.0005)) {
+  const move20Pct = candles.length >= 20 && currentPrice > 0
+    ? Math.abs(candles[candles.length - 1].close - candles[candles.length - 20].close) / currentPrice
+    : 1;
+  if (currentAdx < minAdx) {
     rawSignal = 'NEUTRAL';
     conviction = Math.min(conviction, 0.3);
     reason = `Sideways market filtered (ADX: ${currentAdx.toFixed(1)} < ${minAdx})`;
+  } else if (candles.length >= 20 && move20Pct < 0.0005) {
+    rawSignal = 'NEUTRAL';
+    conviction = Math.min(conviction, 0.3);
+    reason = `Flat range filtered (move20: ${(move20Pct * 100).toFixed(3)}%)`;
   }
 
   // 2. Macro EMA 200 Directional Bias Filter (Strict Institutional Rule)
@@ -424,10 +431,10 @@ export function evaluateStrategySignal(
 
     if (isCrypto && intel.fearGreed && rawSignal !== 'NEUTRAL') {
       if (rawSignal === 'SELL' && intel.fearGreed.value <= 18) {
-        conviction = Math.max(0.45, Number((conviction - 0.04).toFixed(2)));
+        conviction = Math.max(0.45, Number((conviction - 0.02).toFixed(2)));
         reason = `${reason} • Fear&Greed Extrême (${intel.fearGreed.value})`;
       } else if (rawSignal === 'BUY' && intel.fearGreed.value >= 82) {
-        conviction = Math.max(0.45, Number((conviction - 0.04).toFixed(2)));
+        conviction = Math.max(0.45, Number((conviction - 0.02).toFixed(2)));
         reason = `${reason} • Greed Extrême (${intel.fearGreed.value})`;
       }
     }
